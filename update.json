@@ -1,7 +1,7 @@
 {
-  "versionCode": 94,
-  "versionName": "13.21",
-  "apkUrl": "https://github.com/freemoviesforfreepeople/sidi-i-smotri-updates/releases/download/v13.21/sidi-i-smotri-13.21.apk",
-  "sha256": "a6a17e4f542836a7bf0be2fe5c32991c5daadd0e45d00ccf7d2f2cbd6a70207c",
-  "notes": "13.21: always-on скрытие random-id баннеров (nTgQB/odPgP и др.) без режима «Убрать рекламу»; sticky remove вместо CSS-only; один hit-catcher в picker; seeds nTgQB/dcXeb/moviead55. Плеер Stravers/Turbo/kinobox не трогаем."
+  "versionCode": 101,
+  "versionName": "13.28",
+  "apkUrl": "https://github.com/freemoviesforfreepeople/sidi-i-smotri-updates/releases/download/v13.28/sidi-i-smotri-13.28.apk",
+  "sha256": "e5625d4962c5fde95301c8eaf13e0dd8dd23aa3943d12727379d034a98938d99",
+  "notes": "13.28: UI shell seans-ref — плеер (back+title/meta, ProgressBar, tab overflow), home layout 13.25, settings/QR/timer 13.24; meta series fix."
 }
