@@ -1,7 +1,7 @@
 {
-  "versionCode": 101,
-  "versionName": "13.28",
-  "apkUrl": "https://github.com/freemoviesforfreepeople/sidi-i-smotri-updates/releases/download/v13.28/sidi-i-smotri-13.28.apk",
-  "sha256": "e5625d4962c5fde95301c8eaf13e0dd8dd23aa3943d12727379d034a98938d99",
-  "notes": "13.28: UI shell seans-ref — плеер (back+title/meta, ProgressBar, tab overflow), home layout 13.25, settings/QR/timer 13.24; meta series fix."
+  "versionCode": 103,
+  "versionName": "13.30",
+  "apkUrl": "https://github.com/freemoviesforfreepeople/sidi-i-smotri-updates/releases/download/v13.30/sidi-i-smotri-13.30.apk",
+  "sha256": "56cd91d2be79c15a4b583d7c48db840b86be8e46e44c3d7d6ca6eb5f02a9ebf7",
+  "notes": "13.30: Netflix-like shell — общий фон страницы, лёгкий шрифт, скруглённые постеры и мягкий фокус на главной, поиске и плеере. 13.29: preroll block (atddmn/alloviewroll + Stravers ad containers), фильм не трогается."
 }
