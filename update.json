@@ -1,7 +1,7 @@
 {
-  "versionCode": 103,
-  "versionName": "13.30",
-  "apkUrl": "https://github.com/freemoviesforfreepeople/sidi-i-smotri-updates/releases/download/v13.30/sidi-i-smotri-13.30.apk",
-  "sha256": "56cd91d2be79c15a4b583d7c48db840b86be8e46e44c3d7d6ca6eb5f02a9ebf7",
-  "notes": "13.30: Netflix-like shell — общий фон страницы, лёгкий шрифт, скруглённые постеры и мягкий фокус на главной, поиске и плеере. 13.29: preroll block (atddmn/alloviewroll + Stravers ad containers), фильм не трогается."
+  "versionCode": 108,
+  "versionName": "14.01",
+  "apkUrl": "https://github.com/freemoviesforfreepeople/sidi-i-smotri-updates/releases/download/v14.01/sidi-i-smotri-14.01.apk",
+  "sha256": "59cac1841a5fd90ceb226b294492e41dea7b1280fe423b7d2252115a614d9655",
+  "notes": "14.01: ближайшая будущая серия из «сейчас смотрю» и «Хочу посмотреть» (даты MyShows, без общего календаря), прогресс просмотра на «Продолжить», «Избранное» переименовано в «Хочу посмотреть», история поиска."
 }
