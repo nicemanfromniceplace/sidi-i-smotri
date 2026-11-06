@@ -1,7 +1,7 @@
 {
-  "versionCode": 109,
-  "versionName": "14.02",
-  "apkUrl": "https://github.com/freemoviesforfreepeople/sidi-i-smotri-updates/releases/download/v14.02/sidi-i-smotri-14.02.apk",
-  "sha256": "941faecf0f25e6b746e934143aabc8e8af7c7bb011905bc8bd529fb598465b55",
-  "notes": "14.02: в настройках ссылка Telegram https://t.me/sidiismotri_app. Диагностические логи отправляются в https://t.me/sidiismotri_chat."
+  "versionCode": 110,
+  "versionName": "14.03",
+  "apkUrl": "https://github.com/freemoviesforfreepeople/sidi-i-smotri-updates/releases/download/v14.03/sidi-i-smotri-14.03.apk",
+  "sha256": "347973758fdf41188f8ab6e9a34580deb9fac275f058a2cf2bd253e6dbc616b6",
+  "notes": "14.03: круглая кнопка Telegram слева от обновлений открывает https://t.me/sidiismotri_app. Диагностические логи отправляются в https://t.me/sidiismotri_chat."
 }
