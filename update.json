@@ -1,7 +1,7 @@
 {
-  "versionCode": 111,
-  "versionName": "14.04",
-  "apkUrl": "https://github.com/freemoviesforfreepeople/sidi-i-smotri-updates/releases/download/v14.04/sidi-i-smotri-14.04.apk",
-  "sha256": "98fd74a1d13117f0e0c977cc796ca9158e559046490dc32619d10a8e7af8fab6",
-  "notes": "14.04: поиск закрывается и не показывает прошлую выдачу. «Недавние» открывают фильм, крестик вкладки крупнее. Пустой цикл requestAnimationFrame на зеркале остановлен, свой chrome не перерисовывает ролик. Преролл третьего источника Turbo (aj2635.bid) закрыт пустым VAST, video.allplay__video не трогается."
+  "versionCode": 112,
+  "versionName": "14.05",
+  "apkUrl": "https://github.com/freemoviesforfreepeople/sidi-i-smotri-updates/releases/download/v14.05/sidi-i-smotri-14.05.apk",
+  "sha256": "b5a0b303882c32bdc921a287d749e51b548615d9c0f701b2a6d62249ac806259",
+  "notes": "14.05: поиск, недавние и крестик вкладки как в 14.04. Опрос рекламы больше не сбрасывается каждые 650 мс. Преролл MovieAds (трейлер filmskino и кадр sf.html) и скрипт mstream2inline не стартуют, первая пауза не обрывает старт серии. aj2635.bid по-прежнему пустой VAST, основной ролик не блокируется."
 }
