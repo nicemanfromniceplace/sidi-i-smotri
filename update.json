@@ -1,7 +1,7 @@
 {
-  "versionCode": 110,
-  "versionName": "14.03",
-  "apkUrl": "https://github.com/freemoviesforfreepeople/sidi-i-smotri-updates/releases/download/v14.03/sidi-i-smotri-14.03.apk",
-  "sha256": "347973758fdf41188f8ab6e9a34580deb9fac275f058a2cf2bd253e6dbc616b6",
-  "notes": "14.03: круглая кнопка Telegram слева от обновлений открывает https://t.me/sidiismotri_app. Диагностические логи отправляются в https://t.me/sidiismotri_chat."
+  "versionCode": 111,
+  "versionName": "14.04",
+  "apkUrl": "https://github.com/freemoviesforfreepeople/sidi-i-smotri-updates/releases/download/v14.04/sidi-i-smotri-14.04.apk",
+  "sha256": "98fd74a1d13117f0e0c977cc796ca9158e559046490dc32619d10a8e7af8fab6",
+  "notes": "14.04: поиск закрывается и не показывает прошлую выдачу. «Недавние» открывают фильм, крестик вкладки крупнее. Пустой цикл requestAnimationFrame на зеркале остановлен, свой chrome не перерисовывает ролик. Преролл третьего источника Turbo (aj2635.bid) закрыт пустым VAST, video.allplay__video не трогается."
 }
