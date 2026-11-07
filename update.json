@@ -1,7 +1,7 @@
 {
-  "versionCode": 112,
-  "versionName": "14.05",
-  "apkUrl": "https://github.com/freemoviesforfreepeople/sidi-i-smotri-updates/releases/download/v14.05/sidi-i-smotri-14.05.apk",
-  "sha256": "b5a0b303882c32bdc921a287d749e51b548615d9c0f701b2a6d62249ac806259",
-  "notes": "14.05: поиск, недавние и крестик вкладки как в 14.04. Опрос рекламы больше не сбрасывается каждые 650 мс. Преролл MovieAds (трейлер filmskino и кадр sf.html) и скрипт mstream2inline не стартуют, первая пауза не обрывает старт серии. aj2635.bid по-прежнему пустой VAST, основной ролик не блокируется."
+  "versionCode": 113,
+  "versionName": "14.06",
+  "apkUrl": "https://github.com/freemoviesforfreepeople/sidi-i-smotri-updates/releases/download/v14.06/sidi-i-smotri-14.06.apk",
+  "sha256": "444428db5b4cdb127112bc532c550cf139c4040fd6f7d4500856a4489daf42c4",
+  "notes": "14.06: плееры 1, 2 и 4 больше не ждут минуту рекламные SDK. Синхронные трекеры deltarockme/vak345 отвечают сразу, mstream2inline отдаёт 404 как блокировщик на ноутбуке, IMA/VPAID и VAST no-fill с первого запроса. Сохранённый плеер не перекликивается, пока iframe уже тот. Третий плеер (Turbo) не трогали. Если у Alloha нет файла сезона, страница своим плеером не подменяется."
 }
