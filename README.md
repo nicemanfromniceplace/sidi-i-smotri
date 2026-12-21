@@ -20,5 +20,6 @@
 
 ## Исходники
 
-В корне репозитория — Android-исходники приложения **Сиди и смотри 13.21** (`versionCode` 94).  
-Канал автообновления по-прежнему описан в `update.json` (APK из Releases).
+В корне — исходники **Сиди и смотри 14.17** (`versionCode` 124), как в [релизе v14.17](https://github.com/freemoviesforfreepeople/sidi-i-smotri-updates/releases/tag/v14.17).  
+Эталонный APK публикуется в релизе; sha256 записан в `update.json`. Автообновление — `update.json`.  
+Запасной стабильный релиз: [v14.08](https://github.com/freemoviesforfreepeople/sidi-i-smotri-updates/releases/tag/v14.08).

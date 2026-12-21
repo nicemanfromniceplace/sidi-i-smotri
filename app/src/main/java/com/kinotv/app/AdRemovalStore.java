@@ -16,8 +16,8 @@ final class AdRemovalStore {
     private static final String PREFS = "sidi_manual_ad_rules_manual_only_v1";
     private static final String KEY_RULES = "rules";
     private static final String KEY_SCHEMA = "schema";
-    /** 139: seed nTgQB (live yellow popup) + sticky remove random-id (13.21). */
-    private static final int SCHEMA = 139;
+    /** 140: permanent/seeded flags + undo skips seeded (13.24). */
+    private static final int SCHEMA = 140;
     private static final int MAX_RULES = 100;
 
     static final class Rule {
@@ -28,8 +28,13 @@ final class AdRemovalStore {
         final String href;
         final String text;
         final long createdAt;
+        /** Seeded/approved learned — not undone by «Отменить». */
+        final boolean seeded;
+        /** User marked «неотключаемый» — survives undo stack. */
+        final boolean permanent;
 
-        Rule(String id, String host, String selector, String tag, String href, String text, long createdAt) {
+        Rule(String id, String host, String selector, String tag, String href, String text,
+             long createdAt, boolean seeded, boolean permanent) {
             this.id = id;
             this.host = host;
             this.selector = selector;
@@ -37,6 +42,12 @@ final class AdRemovalStore {
             this.href = href;
             this.text = text;
             this.createdAt = createdAt;
+            this.seeded = seeded;
+            this.permanent = permanent;
+        }
+
+        boolean undoable() {
+            return !seeded && !permanent;
         }
     }
 
@@ -46,7 +57,6 @@ final class AdRemovalStore {
         prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         int schema = prefs.getInt(KEY_SCHEMA, 0);
         if (schema != SCHEMA) {
-            // Do not wipe user rules — migrate + sanitize (13.15).
             prefs.edit().putInt(KEY_SCHEMA, SCHEMA).apply();
             Log.i("SidiAdPicker", "AD_RULES_SCHEMA_MIGRATE from=" + schema + " to=" + SCHEMA);
         }
@@ -55,39 +65,22 @@ final class AdRemovalStore {
     }
 
     /**
-     * Session 2026-10-22: intentional random-id overlay prefixes on fixtyflux (mTTEi, nGRXI).
-     * Prefixes rotate on reload — pattern auto-hide covers ALL /^[A-Za-z]{5}[0-9]{10,22}$/ banners.
-     * Never seed obrut iframe rules: Kinobox «Turbo» embeds https://*.obrut.show/embed/… (13.17 regression).
+     * Session 2026-10-22: intentional random-id overlay prefixes on fixtyflux.
+     * Never seed obrut iframe rules: Kinobox «Turbo» embeds https://*.obrut.show/embed/…
      */
     private void ensureApprovedLearnedRules() {
+        seed("fixtyflux.cfd", "[id^=\"mTTEi\"]", "div");
+        seed("fixtyflux.cfd", "[id^=\"nGRXI\"]", "div");
+        seed("fixtyflux.cfd", "[id^=\"odPgP\"]", "div");
+        seed("fixtyflux.cfd", "iframe[src*=\"moviead55\"]", "iframe");
+        seed("fixtyflux.cfd", "[id^=\"nTgQB\"]", "div");
+        seed("fixtyflux.cfd", "[id^=\"dcXeb\"]", "div");
+    }
+
+    private void seed(String host, String selector, String tag) {
         try {
-            add("fixtyflux.cfd", "[id^=\"mTTEi\"]", "div", "", "");
-            Log.i("SidiAdPicker", "AD_RULE_LEARNED_APPROVED host=fixtyflux.cfd selector=[id^=\"mTTEi\"]");
-        } catch (Throwable ignored) {
-        }
-        try {
-            add("fixtyflux.cfd", "[id^=\"nGRXI\"]", "div", "", "");
-            Log.i("SidiAdPicker", "AD_RULE_LEARNED_APPROVED host=fixtyflux.cfd selector=[id^=\"nGRXI\"]");
-        } catch (Throwable ignored) {
-        }
-        try {
-            add("fixtyflux.cfd", "[id^=\"odPgP\"]", "div", "", "");
-            Log.i("SidiAdPicker", "AD_RULE_LEARNED_APPROVED host=fixtyflux.cfd selector=[id^=\"odPgP\"]");
-        } catch (Throwable ignored) {
-        }
-        try {
-            add("fixtyflux.cfd", "iframe[src*=\"moviead55\"]", "iframe", "", "");
-            Log.i("SidiAdPicker", "AD_RULE_LEARNED_APPROVED host=fixtyflux.cfd selector=iframe[src*=\"moviead55\"]");
-        } catch (Throwable ignored) {
-        }
-        try {
-            add("fixtyflux.cfd", "[id^=\"nTgQB\"]", "div", "", "");
-            Log.i("SidiAdPicker", "AD_RULE_LEARNED_APPROVED host=fixtyflux.cfd selector=[id^=\"nTgQB\"]");
-        } catch (Throwable ignored) {
-        }
-        try {
-            add("fixtyflux.cfd", "[id^=\"dcXeb\"]", "div", "", "");
-            Log.i("SidiAdPicker", "AD_RULE_LEARNED_APPROVED host=fixtyflux.cfd selector=[id^=\"dcXeb\"]");
+            addInternal(host, selector, tag, "", "", true, true);
+            Log.i("SidiAdPicker", "AD_RULE_LEARNED_APPROVED host=" + host + " selector=" + selector);
         } catch (Throwable ignored) {
         }
     }
@@ -128,7 +121,6 @@ final class AdRemovalStore {
         if (s.contains("__sidi_") || s.contains("sidi_picker") || s.contains("sidi_ad_picker")) return true;
         if (s.contains("kinobox") || s.contains("kbt_") || s.contains("allplay")
                 || s.contains("stravers") || s.contains("voidboost") || s.contains("kodik")) return true;
-        // Turbo / other Kinobox providers use these hosts as the main player iframe.
         if (s.contains("obrut") || s.contains("nextembed") || s.contains("shortener2")
                 || s.contains("videotoday.site")) return true;
         if (h.contains("stravers.live") && !(s.contains("rmp-") || s.contains("vpaid")
@@ -142,6 +134,15 @@ final class AdRemovalStore {
     }
 
     synchronized Rule add(String host, String selector, String tag, String href, String text) {
+        return addInternal(host, selector, tag, href, text, false, false);
+    }
+
+    synchronized Rule addPermanent(String host, String selector, String tag, String href, String text) {
+        return addInternal(host, selector, tag, href, text, false, true);
+    }
+
+    private synchronized Rule addInternal(String host, String selector, String tag, String href,
+                                          String text, boolean seeded, boolean permanent) {
         String cleanHost = normalizeHost(host);
         String cleanSelector = clean(selector, 500);
         String cleanTag = clean(tag, 32).toLowerCase(Locale.US);
@@ -154,23 +155,50 @@ final class AdRemovalStore {
             throw new IllegalArgumentException("Нельзя блокировать плеер или служебный слой");
         }
         List<Rule> rules = all();
-        for (Rule rule : rules) {
+        for (int i = 0; i < rules.size(); i++) {
+            Rule rule = rules.get(i);
             if (rule.host.equals(cleanHost) && rule.selector.equals(cleanSelector)
-                    && rule.href.equals(cleanHref) && rule.text.equals(cleanText)) return rule;
+                    && rule.href.equals(cleanHref) && rule.text.equals(cleanText)) {
+                if ((seeded && !rule.seeded) || (permanent && !rule.permanent)) {
+                    Rule upgraded = new Rule(rule.id, rule.host, rule.selector, rule.tag,
+                            rule.href, rule.text, rule.createdAt,
+                            rule.seeded || seeded, rule.permanent || permanent);
+                    rules.set(i, upgraded);
+                    save(rules);
+                    return upgraded;
+                }
+                return rule;
+            }
         }
         Rule rule = new Rule(UUID.randomUUID().toString(), cleanHost, cleanSelector,
-                cleanTag, cleanHref, cleanText, System.currentTimeMillis());
+                cleanTag, cleanHref, cleanText, System.currentTimeMillis(), seeded, permanent);
         rules.add(rule);
-        while (rules.size() > MAX_RULES) rules.remove(0);
+        while (rules.size() > MAX_RULES) {
+            int drop = -1;
+            for (int i = 0; i < rules.size(); i++) {
+                if (rules.get(i).undoable()) { drop = i; break; }
+            }
+            if (drop < 0) drop = 0;
+            rules.remove(drop);
+        }
         save(rules);
         return rule;
     }
 
+    /**
+     * Undo last user (non-seeded, non-permanent) rule. Seeded/permanent stay.
+     * Fixes 13.23: previously undoLast() could peel off seeded rules and restore
+     * only failed because CSS sheet rules were left in place (handled by caller).
+     */
     synchronized Rule undoLast() {
         List<Rule> rules = all();
-        if (rules.isEmpty()) return null;
-        int newest = 0;
-        for (int i = 1; i < rules.size(); i++) if (rules.get(i).createdAt > rules.get(newest).createdAt) newest = i;
+        int newest = -1;
+        for (int i = 0; i < rules.size(); i++) {
+            Rule rule = rules.get(i);
+            if (!rule.undoable()) continue;
+            if (newest < 0 || rule.createdAt > rules.get(newest).createdAt) newest = i;
+        }
+        if (newest < 0) return null;
         Rule removed = rules.remove(newest);
         save(rules);
         return removed;
@@ -188,6 +216,12 @@ final class AdRemovalStore {
     }
 
     synchronized int count() { return all().size(); }
+
+    synchronized int undoableCount() {
+        int n = 0;
+        for (Rule rule : all()) if (rule.undoable()) n++;
+        return n;
+    }
 
     synchronized List<Rule> forHost(String host) {
         String h = normalizeHost(host);
@@ -211,11 +245,62 @@ final class AdRemovalStore {
                         o.optString("tag", ""),
                         o.optString("href", ""),
                         o.optString("text", ""),
-                        o.optLong("createdAt", 0L)));
+                        o.optLong("createdAt", 0L),
+                        o.optBoolean("seeded", false),
+                        o.optBoolean("permanent", false)));
             }
         } catch (Throwable ignored) {
         }
         return out;
+    }
+
+    /** Compact JSON for settings QR (user rules only by default). */
+    synchronized JSONArray exportRules(boolean includeSeeded) {
+        JSONArray out = new JSONArray();
+        for (Rule rule : all()) {
+            if (rule.seeded && !includeSeeded) continue;
+            try {
+                JSONObject o = new JSONObject();
+                o.put("id", rule.id);
+                o.put("host", rule.host);
+                o.put("selector", rule.selector);
+                o.put("tag", rule.tag);
+                o.put("href", rule.href);
+                o.put("text", rule.text);
+                o.put("createdAt", rule.createdAt);
+                o.put("seeded", rule.seeded);
+                o.put("permanent", rule.permanent);
+                out.put(o);
+            } catch (Throwable ignored) {
+            }
+        }
+        return out;
+    }
+
+    /** Merge imported rules; returns number of new/updated entries. */
+    synchronized int importRules(JSONArray array) {
+        if (array == null) return 0;
+        int changed = 0;
+        for (int i = 0; i < array.length(); i++) {
+            JSONObject o = array.optJSONObject(i);
+            if (o == null) continue;
+            try {
+                boolean permanent = o.optBoolean("permanent", false);
+                boolean seeded = o.optBoolean("seeded", false);
+                if (seeded) continue; // keep local seeds authoritative
+                Rule saved = addInternal(
+                        o.optString("host", ""),
+                        o.optString("selector", ""),
+                        o.optString("tag", ""),
+                        o.optString("href", ""),
+                        o.optString("text", ""),
+                        false,
+                        permanent);
+                if (saved != null) changed++;
+            } catch (Throwable ignored) {
+            }
+        }
+        return changed;
     }
 
     private void save(List<Rule> rules) {
@@ -230,6 +315,8 @@ final class AdRemovalStore {
                 o.put("href", rule.href);
                 o.put("text", rule.text);
                 o.put("createdAt", rule.createdAt);
+                o.put("seeded", rule.seeded);
+                o.put("permanent", rule.permanent);
                 array.put(o);
             } catch (Throwable ignored) {
             }

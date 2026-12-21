@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item
+        android:bottom="72dp"
+        android:left="72dp"
+        android:right="72dp"
+        android:top="72dp">
+        <shape android:shape="rectangle">
+            <gradient
+                android:angle="135"
+                android:endColor="#FFFF2E83"
+                android:startColor="#FF7A5CFF" />
+            <corners android:radius="40dp" />
+        </shape>
+    </item>
+    <item
+        android:bottom="108dp"
+        android:left="104dp"
+        android:right="104dp"
+        android:top="112dp">
+        <bitmap
+            android:gravity="fill"
+            android:src="@drawable/ic_brand_sofa"
+            android:tint="#FFFFFFFF" />
+    </item>
+</layer-list>

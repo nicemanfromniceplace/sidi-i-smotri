@@ -44,8 +44,8 @@ final class PlayerUrlRules {
 
     List<Rule> allRules() {
         List<Rule> out = new ArrayList<>();
-        out.add(new Rule(RULE_SS, "kino → ss", "kinopoisk.ru", "www.sspoisk.ru", true));
-        out.add(new Rule(RULE_KINO_WIN, "poisk.ru → kino.win", "kinopoisk.ru", "kino.win", true));
+        out.add(new Rule(RULE_SS, "kinopoisk.ru → www.sspoisk.ru", "kinopoisk.ru", "www.sspoisk.ru", true));
+        out.add(new Rule(RULE_KINO_WIN, "kinopoisk.ru → kino.win", "kinopoisk.ru", "kino.win", true));
         try {
             JSONArray array = new JSONArray(prefs.getString(KEY_CUSTOM, "[]"));
             for (int i = 0; i < array.length(); i++) {
@@ -72,8 +72,16 @@ final class PlayerUrlRules {
     String activeRuleLabel() {
         String id = activeRuleId();
         if (id.isEmpty()) return "без подмены";
-        for (Rule rule : allRules()) if (rule.id.equals(id)) return rule.label;
+        for (Rule rule : allRules()) if (rule.id.equals(id)) return substitutionLabel(rule);
         return "без подмены";
+    }
+
+    static String substitutionLabel(Rule rule) {
+        if (rule == null) return "без подмены";
+        String from = rule.from == null ? "" : rule.from.trim();
+        String to = rule.to == null ? "" : rule.to.trim();
+        if (from.isEmpty() || to.isEmpty()) return rule.label == null ? "без подмены" : rule.label;
+        return from + " → " + to;
     }
 
     void setActiveRule(String id) {

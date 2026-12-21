@@ -4,7 +4,7 @@ echo "**************************************************"
 echo "**************************************************"
 echo "**************************************************"
 PROJECT_DIR="$(cd "$(dirname "$0")" && pwd)"
-VERSION="13.21"
+VERSION="14.17"
 ADB="${ANDROID_HOME:-$HOME/.android-build/android-sdk}/platform-tools/adb"
 APK="${PROJECT_DIR}/sidi-i-smotri-${VERSION}.apk"
 

@@ -38,6 +38,8 @@ logcat*.txt
 screenshots/
 input-capture*/
 *-capture-*/
+diagnostics-*/
+.diagnostics-live-path.txt
 *.hprof
 
 # Historical per-version handoff notes (do not re-commit)

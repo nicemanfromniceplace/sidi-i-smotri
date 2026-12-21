@@ -5,7 +5,7 @@ echo "**************************************************"
 echo "**************************************************"
 
 PROJECT_DIR="$(cd "$(dirname "$0")" && pwd)"
-VERSION="13.21"
+VERSION="14.17"
 SDK_DEFAULT="$HOME/.android-build/android-sdk"
 GRADLE_VERSION="8.13"
 TOOLS_DIR="$HOME/.android-build/gradle"

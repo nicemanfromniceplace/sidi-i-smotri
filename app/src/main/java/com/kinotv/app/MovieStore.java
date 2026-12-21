@@ -21,7 +21,9 @@ final class MovieStore {
     private static final String TABS = "open_tabs_v2";
     private static final String ACTIVE_TAB = "active_tab_v2";
     private static final String LEGACY_RECENTS = "recent_items";
+    private static final String SEARCH_HISTORY = "search_history_v1";
     private static final int MAX_RECENTS = 30;
+    private static final int MAX_SEARCH_HISTORY = 10;
 
     private final SharedPreferences prefs;
     private final Map<String, MovieRecord> records = new LinkedHashMap<>();
@@ -138,6 +140,25 @@ final class MovieStore {
 
     synchronized String loadActiveTabKey() {
         return prefs.getString(ACTIVE_TAB, "");
+    }
+
+    synchronized List<String> searchHistory() {
+        return parseStringArray(prefs.getString(SEARCH_HISTORY, "[]"));
+    }
+
+    synchronized void rememberSearch(String query) {
+        String clean = query == null ? "" : query.trim().replaceAll("\\s+", " ");
+        if (clean.isEmpty()) return;
+        if (clean.length() > 120) clean = clean.substring(0, 120);
+        List<String> items = searchHistory();
+        for (int i = items.size() - 1; i >= 0; i--) {
+            if (items.get(i).equalsIgnoreCase(clean)) items.remove(i);
+        }
+        items.add(0, clean);
+        while (items.size() > MAX_SEARCH_HISTORY) items.remove(items.size() - 1);
+        JSONArray array = new JSONArray();
+        for (String item : items) array.put(item);
+        prefs.edit().putString(SEARCH_HISTORY, array.toString()).apply();
     }
 
     synchronized JSONObject exportData() throws JSONException {

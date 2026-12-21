@@ -1,25 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- Desktop-dark tokens from seans-ref SVG: #0C0E11 / #101216 / #0088EB -->
     <style name="AppTheme" parent="android:style/Theme.Material.NoActionBar">
-        <item name="android:fontFamily">sans</item>
+        <item name="android:fontFamily">sans-serif</item>
         <item name="android:windowActionModeOverlay">true</item>
         <item name="android:windowNoTitle">true</item>
-        <item name="android:colorAccent">#1BBEFF</item>
-        <item name="android:navigationBarColor">#03080E</item>
-        <item name="android:statusBarColor">#03080E</item>
+        <item name="android:colorAccent">#0088EB</item>
+        <item name="android:colorButtonNormal">#16181E</item>
+        <item name="android:colorControlNormal">#6B727E</item>
+        <item name="android:colorControlActivated">#0088EB</item>
+        <item name="android:colorControlHighlight">#330088EB</item>
+        <item name="android:textColorPrimary">#F3F4F1</item>
+        <item name="android:textColorHint">#969BA6</item>
+        <item name="android:editTextColor">#F3F4F1</item>
+        <item name="android:editTextBackground">@drawable/edit_text_transparent</item>
+        <item name="android:navigationBarColor">#0B0820</item>
+        <item name="android:statusBarColor">#0B0820</item>
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:windowLightNavigationBar">false</item>
-        <item name="android:windowBackground">#03080E</item>
+        <item name="android:windowBackground">@drawable/splash_screen</item>
+        <item name="android:colorBackground">#0B0820</item>
     </style>
 
     <style name="AppThemeLight" parent="android:style/Theme.Material.Light.NoActionBar">
-        <item name="android:fontFamily">sans</item>
+        <item name="android:fontFamily">sans-serif</item>
         <item name="android:windowActionModeOverlay">true</item>
         <item name="android:windowNoTitle">true</item>
-        <item name="android:colorAccent">#0082DC</item>
-        <item name="android:navigationBarColor">#EEF4FA</item>
-        <item name="android:statusBarColor">#EEF4FA</item>
+        <item name="android:colorAccent">#0088EB</item>
+        <item name="android:navigationBarColor">#F4F1FF</item>
+        <item name="android:statusBarColor">#F4F1FF</item>
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:windowLightNavigationBar">true</item>
-        <item name="android:windowBackground">#EEF4FA</item>
+        <item name="android:windowBackground">@drawable/splash_screen_light</item>
+    </style>
+
+    <style name="SidiSearchEdit" parent="@android:style/Widget.EditText">
+        <item name="android:background">@drawable/edit_text_transparent</item>
+        <item name="android:textColor">#F3F4F1</item>
+        <item name="android:textColorHint">#6B727E</item>
+        <item name="android:textCursorDrawable">@null</item>
+        <item name="android:colorControlNormal">@android:color/transparent</item>
+        <item name="android:colorControlActivated">#0088EB</item>
+        <item name="android:colorControlHighlight">@android:color/transparent</item>
     </style>
 </resources>

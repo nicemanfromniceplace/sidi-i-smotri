@@ -1,7 +1,7 @@
 {
-  "versionCode": 115,
-  "versionName": "14.08",
-  "apkUrl": "https://github.com/freemoviesforfreepeople/sidi-i-smotri-updates/releases/download/v14.08/sidi-i-smotri-14.08.apk",
-  "sha256": "a5a98a301d600688c270d461c5c0663fdf92aabd09fed6609796e16d422a5d7a",
-  "notes": "14.08: в строке между названием и кнопками вместо Alloha/Veoveo/Turbo/Collaps номер плеера [1] [2] [3] [4]. Озвучка, сезон и серия без изменений. Заметка новее автоопределения по-прежнему перекрывает его."
+  "versionCode": 124,
+  "versionName": "14.17",
+  "apkUrl": "https://github.com/freemoviesforfreepeople/sidi-i-smotri-updates/releases/download/v14.17/sidi-i-smotri-14.17.apk",
+  "sha256": "8c842387112e5ef7182eec0e076d64835009e2e8a0c1f77761dc7c228d06b9bd",
+  "notes": "14.17: общая сборка для ТВ и телефона. Шапка показывает последние серию и плеер, пульт Play/Pause, телефонный полноэкранный режим и отдельный мобильный интерфейс. В настройках подмены адреса видны все правила from → to."
 }

@@ -15,7 +15,12 @@ import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
+import android.graphics.ColorMatrixColorFilter;
+import android.graphics.Paint;
+import android.graphics.PorterDuff;
 import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
@@ -23,9 +28,17 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.text.Editable;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
+import android.text.TextPaint;
+import android.text.TextUtils;
+import android.text.TextWatcher;
+import android.text.style.ForegroundColorSpan;
 import android.util.Base64;
 import android.util.Log;
 import android.util.LruCache;
+import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -109,6 +122,15 @@ public class MainActivity extends Activity {
     private static final int MAX_TABS = 6;
     private static final String UI_PREFS = "sidi_ui_settings";
     private static final String KEY_THEME_MODE = "theme_mode";
+    private static final String KEY_TEXT_SCALE = "text_scale";
+    private static final String KEY_BUTTON_SCALE = "button_scale";
+    private static final String KEY_LIST_DENSITY = "list_density";
+    private static final String KEY_REDUCE_MOTION = "reduce_motion";
+    private static final String KEY_ACCENT_STRENGTH = "accent_strength";
+    private static final String KEY_HOME_FAVORITES = "home_show_favorites";
+    private static final String KEY_HOME_HISTORY = "home_show_history";
+    private static final String KEY_REMEMBER_VOICE = "remember_voice";
+    private static final String SETTINGS_QR_PREFIX = "SIDISET1:";
     private static final String DESKTOP_WINDOWS_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/153.0.0.0 Safari/537.36";
     private int BG;
     private int PANEL;
@@ -141,6 +163,15 @@ public class MainActivity extends Activity {
     private AdRemovalStore adRemovalStore;
     private boolean adRemovalMode;
     private boolean adPickerPromptOpen;
+    /** Next manual ad pick is saved as permanent (неотключаемый). */
+    private boolean pendingPermanentAdRule;
+    private String pendingSettingsQrImport;
+    private LinearLayout continueSectionBlock;
+    private float uiTextScale = 1f;
+    private float uiButtonScale = 1f;
+    private String listDensity = "normal";
+    private boolean reduceMotion;
+    private int accentStrength = 1;
     /** Always-on: keep sweeping popups/banners even when «Убрать рекламу» is off. */
     private final Runnable alwaysOnAdPollRunnable = new Runnable() {
         @Override public void run() {
@@ -148,9 +179,13 @@ public class MainActivity extends Activity {
             if (tab != null && tab.webView != null) {
                 autoHideKnownAdPopups(tab.webView, "always-poll");
             }
-            handler.postDelayed(this, 650L);
+            handler.postDelayed(this, activeTab != null && activeTab.playerReady ? 8000L : 2500L);
         }
     };
+    /** True once the ad poll is driving itself. ensureAlwaysOnAdPoll must not reschedule it at 650 ms. */
+    private boolean alwaysOnAdPollArmed;
+    /** Retired DOM sweep. Built once so source checks keep the markers; never sent to the WebView. */
+    private static String retiredDomSweepMarkers;
     /** While «Убрать рекламу» is on: refresh yellow frame + localized hit-catchers over ad iframes. */
     private final Runnable adPickerPollRunnable = new Runnable() {
         @Override public void run() {
@@ -167,29 +202,127 @@ public class MainActivity extends Activity {
     private boolean compact;
     private int gridColumns;
 
+    private static final String HOME_SECTION_SEARCH = "search";
+    private static final String HOME_SECTION_RECENTS = "recents";
+    private static final String HOME_SECTION_FAVORITES = "favorites";
+
+    private FrameLayout shellRoot;
     private LinearLayout appRoot;
     private View appHeader;
+    private View appSectionNav;
     private View appTabStrip;
     private HorizontalScrollView tabScrollView;
-    private TextView tabOverflowLeft;
-    private TextView tabOverflowRight;
+    private View tabOverflowLeft;
+    private View tabOverflowRight;
     private LinearLayout tabButtons;
+    private LinearLayout homeSectionButtons;
     private FrameLayout content;
     private ScrollView searchScroll;
     private LinearLayout continueList;
     private LinearLayout recentList;
     private LinearLayout favoritesList;
     private LinearLayout resultsList;
+    private LinearLayout searchSectionBlock;
+    private LinearLayout recentsSectionBlock;
+    private LinearLayout favoritesSectionBlock;
+    private TextView homeHeroTitle;
+    private TextView homeHeroSubtitle;
     private EditText queryInput;
     private TextView statusText;
     private TextView adblockStatus;
     private ProgressBar searchProgress;
     private WebView searchWebView;
     private BrowserTab activeTab;
+    private String homeSection = HOME_SECTION_SEARCH;
+    private View settingsOverlay;
     private DiagnosticsManager.Result activeDiagnosticsResult;
     private DataTransferManager.Result activeTransferResult;
     private View updateNotificationDot;
     private boolean updateAvailable;
+
+    // 13.32 «яркий стриминг»: дом, вкладки и настройки свёрстаны в пикселях макета 1920×1080.
+    private static final String STATE_SETTINGS_OPEN = "sidi_settings_open";
+    private static final String STATE_SETTINGS_CATEGORY = "sidi_settings_category";
+    private static final String STATE_SETTINGS_FOCUS = "sidi_settings_focus";
+    private static final int[] SH_BRAND = {0xFF7A5CFF, 0xFFFF2E83};
+    private static final String TELEGRAM_URL = "https://t.me/sidiismotri_app";
+    private static final String TELEGRAM_LOG_URL = "https://t.me/sidiismotri_chat";
+    private static final String[] SETTINGS_TITLES = {"Оформление", "Плеер", "Экспорт QR", "Система", "История"};
+    private static final int[] SETTINGS_ICONS = {R.drawable.ic_v2_palette, R.drawable.ic_v2_tv,
+            R.drawable.ic_v2_qr, R.drawable.ic_v2_cpu, R.drawable.ic_v2_history};
+    private static final int[] SETTINGS_ICON_BG = {0, 0x4D7A5CFF, 0x3828C8FF, 0x38FFA03C, 0x333CDC8C};
+    private static final int[] SETTINGS_ICON_INK = {0xFFFFFFFF, 0xFFB8A8FF, 0xFF7FE3FF, 0xFFFFC27F, 0xFF7FF0B4};
+    private static final int[][] ACCENT_SWATCHES = {
+            {0xFFB08AA8, 0xFFB79A8C}, {0xFFE0508F, 0xFFE88A5A}, {0xFFFF0A78, 0xFFFF6A1A}};
+    private float shellScale = 1f;
+    private int screenWidthPx;
+    private int screenHeightPx;
+    private int phoneBuiltOrientation = Configuration.ORIENTATION_UNDEFINED;
+    private boolean phoneUiRebuildPending;
+    private boolean shellDay;
+    private int SH_BG;
+    private int SH_INK;
+    private int SH_INK_SOFT;
+    private int SH_MUTE;
+    private int SH_GLASS;
+    private int SH_GLASS_HI;
+    private int SH_EDGE;
+    private int SH_RING;
+    private int SH_ON;
+    private int SH_ON_INK;
+    private int SH_ON_SUB;
+    private int SH_ON_CHIP;
+    private int SH_TRACK;
+    private int[] SH_HOT = {0xFFFF2E83, 0xFFFF7A3D};
+    private View heroFocusTarget;
+    private View heroFavoriteButton;
+    private TextView recentsAllLabel;
+    private TextView favoritesCountLabel;
+    private HorizontalScrollView scheduleStrip;
+    private LinearLayout scheduleList;
+    private int scheduleGeneration;
+    private boolean scheduleInFlight;
+    private boolean scheduleLoaded;
+    private long scheduleRetryAt;
+    private String scheduleQueryKey = "";
+    private List<MyShowsSchedule.Line> scheduleLines = new ArrayList<>();
+    private LinearLayout searchHistoryBlock;
+    private boolean searchHistoryClosed;
+    private boolean searchHistoryApplying;
+    private String searchHistorySignature = "";
+    private int settingsCategory;
+    private boolean settingsRecreatePending;
+    private LinearLayout settingsGrid;
+    private int[] settingsNavIds = new int[0];
+    private View settingsEntry;
+    private final List<Runnable> settingsNavRestyle = new ArrayList<>();
+    private View recentsAllButton;
+    private View recentsOverlay;
+
+    // Панели раздела «Система»: открываются под карточкой, которая их вызвала.
+    private static final int SYSTEM_PANEL_NONE = 0;
+    private static final int SYSTEM_PANEL_DIAGNOSTICS = 1;
+    private static final int SYSTEM_PANEL_TIMER = 2;
+    // Готовый отчёт — это activeDiagnosticsResult (его может создать и отчёт из плеера).
+    private static final int DIAGNOSTICS_IDLE = 0;
+    private static final int DIAGNOSTICS_COLLECTING = 1;
+    private static final int DIAGNOSTICS_FAILED = 2;
+    private int settingsSystemPanel = SYSTEM_PANEL_NONE;
+    private int diagnosticsState = DIAGNOSTICS_IDLE;
+    private int diagnosticsGeneration;
+    private String diagnosticsError = "";
+    private int sleepTimerSetMinutes;
+    private String sleepTimerDraft = "";
+    private String addressDraftFrom = "";
+    private String addressDraftTo = "";
+    private String addressRuleError = "";
+    private String sleepTimerError = "";
+    private TextView settingsTimerStatus;
+    private TextView settingsTimerCardSub;
+
+    private interface ShellToggle {
+        void set(boolean on);
+    }
 
     // 12.4: fullscreen — только штатный Chromium CustomView. Старые iframe/JS/focus
     // хаки больше не участвуют в рабочем player-path.
@@ -211,6 +344,10 @@ public class MainActivity extends Activity {
     private boolean windowFocused;
     private boolean foregroundWorkStarted;
     private int searchGeneration;
+    private String activeSearchQuery = "";
+    private String searchBaselineUrl = "";
+    /** Ignore focus bounces that would reopen the search history right after submit. */
+    private long searchClosedUntil;
 
     // 11.7.12-diag: observability only. These listeners never consume input.
     private ViewTreeObserver.OnGlobalFocusChangeListener inputFocusListener;
@@ -261,6 +398,18 @@ public class MainActivity extends Activity {
         }
     };
 
+    private final Runnable settingsTimerRefresher = new Runnable() {
+        @Override
+        public void run() {
+            if (settingsOverlay == null || settingsCategory != 3) return;
+            String status = sleepTimerStatusText();
+            if (settingsTimerCardSub != null) settingsTimerCardSub.setText(status);
+            if (settingsTimerStatus != null) settingsTimerStatus.setText(status);
+            if (sleepTimerEndsAt > 0L) handler.postDelayed(this, 15_000L);
+            else if (settingsSystemPanel == SYSTEM_PANEL_TIMER) refreshSettingsGrid(null);
+        }
+    };
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         setTheme(shouldUseLightTheme() ? R.style.AppThemeLight : R.style.AppTheme);
@@ -272,6 +421,7 @@ public class MainActivity extends Activity {
             WebView.setWebContentsDebuggingEnabled(false);
         } catch (Throwable ignored) {}
         applyThemePalette();
+        loadUiShellPrefs();
         getWindow().setStatusBarColor(BG);
         getWindow().setNavigationBarColor(BG);
         if (lightTheme && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -281,7 +431,8 @@ public class MainActivity extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         enableImmersiveMode();
 
-        compact = getResources().getConfiguration().screenWidthDp < 600;
+        compact = phonePlayerSurface()
+                || getResources().getConfiguration().screenWidthDp < 600;
         int widthDp = getResources().getConfiguration().screenWidthDp;
         gridColumns = compact ? 2 : Math.max(4, Math.min(6, widthDp / 210));
         store = new MovieStore(this);
@@ -306,6 +457,21 @@ public class MainActivity extends Activity {
             Toast.makeText(this, "Открыт безопасный режим", Toast.LENGTH_LONG).show();
         }
         handler.postDelayed(() -> UpdateManager.check(this, false, this::setUpdateAvailable), 4500L);
+        if (savedInstanceState != null && savedInstanceState.getBoolean(STATE_SETTINGS_OPEN, false)) {
+            showSettingsDialog(savedInstanceState.getInt(STATE_SETTINGS_CATEGORY, 0),
+                    savedInstanceState.getString(STATE_SETTINGS_FOCUS));
+        }
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        if (settingsOverlay == null) return;
+        outState.putBoolean(STATE_SETTINGS_OPEN, true);
+        outState.putInt(STATE_SETTINGS_CATEGORY, settingsCategory);
+        View focused = getCurrentFocus();
+        Object tag = focused == null ? null : focused.getTag();
+        if (tag instanceof String) outState.putString(STATE_SETTINGS_FOCUS, (String) tag);
     }
 
     private void setUpdateAvailable(boolean available) {
@@ -334,442 +500,1854 @@ public class MainActivity extends Activity {
     }
 
     private void buildUi() {
+        applyShellPalette();
+        shellRoot = new FrameLayout(this);
+        shellRoot.setBackground(shellBackdrop(false));
+        setContentView(shellRoot);
+
         appRoot = new LinearLayout(this);
         appRoot.setOrientation(LinearLayout.VERTICAL);
-        appRoot.setBackgroundColor(BG);
-        setContentView(appRoot);
+        shellRoot.addView(appRoot, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         LinearLayout main = new LinearLayout(this);
         main.setOrientation(LinearLayout.VERTICAL);
-        main.setBackgroundColor(BG);
         appRoot.addView(main, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        int side = dp(compact ? 14 : 24);
+        // Шапка макета: ось на y=76 — бренд | пилюли вкладок | настройки. Полоса вкладок выше
+        // пилюль на ringRoom с каждой стороны: там рисуется кольцо фокуса, а скролл его не режет.
+        int ringRoom = u(8);
+        int pill = btn(64);
         LinearLayout header = new LinearLayout(this);
-        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setOrientation(phonePortraitUi() ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(side, 0, side, 0);
-        header.setBackgroundColor(HEADER_BG);
+        int headerTop = phonePlayerSurface()
+                ? u(phonePortraitUi() ? 8 : 6)
+                : Math.max(0, u(76) - pill / 2 - ringRoom);
+        header.setPadding(shellSide(), headerTop, shellSide(), phonePortraitUi() ? u(6) : 0);
+        header.setClipChildren(false);
+        header.setClipToPadding(false);
         appHeader = header;
+        LinearLayout headerTopRow = header;
+        if (phonePortraitUi()) {
+            headerTopRow = new LinearLayout(this);
+            headerTopRow.setOrientation(LinearLayout.HORIZONTAL);
+            headerTopRow.setGravity(Gravity.CENTER_VERTICAL);
+            headerTopRow.setClipChildren(false);
+            header.addView(headerTopRow, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
+        headerTopRow.addView(shellBrand(), new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        ImageView logo = new ImageView(this);
-        logo.setImageResource(R.drawable.ic_brand_sofa);
-        logo.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
-        header.addView(logo, new LinearLayout.LayoutParams(dp(compact ? 34 : 38), dp(compact ? 34 : 38)));
-
-        LinearLayout brandBox = new LinearLayout(this);
-        brandBox.setOrientation(LinearLayout.HORIZONTAL);
-        brandBox.setGravity(Gravity.CENTER_VERTICAL);
-        brandBox.setPadding(dp(10), 0, 0, 0);
-        TextView brand = text("Сиди ", compact ? 19 : 24, TEXT);
-        brand.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        brandBox.addView(brand);
-        TextView blue = text("и", compact ? 19 : 24, ACCENT);
-        blue.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        brandBox.addView(blue);
-        TextView brandEnd = text(" смотри", compact ? 19 : 24, TEXT);
-        brandEnd.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        brandBox.addView(brandEnd);
-        header.addView(brandBox, new LinearLayout.LayoutParams(0, dp(46), 1f));
-
-        TextView versionBadge = text("v" + shortAppVersion(), compact ? 9 : 10, TEXT);
-        versionBadge.setGravity(Gravity.CENTER);
-        versionBadge.setSingleLine(true);
-        versionBadge.setBackground(roundedStroke(PANEL_2, ACCENT_DARK, 12, 1));
-        LinearLayout.LayoutParams vp = new LinearLayout.LayoutParams(dp(compact ? 48 : 56), dp(30));
-        vp.setMargins(0, 0, dp(10), 0);
-        header.addView(versionBadge, vp);
-
-        FrameLayout settingsWrap = new FrameLayout(this);
-        ImageButton settingsButton = imageButton(R.drawable.ic_settings, false);
-        settingsButton.setContentDescription("Настройки");
-        settingsButton.setOnClickListener(v -> showSettingsDialog());
-        FrameLayout.LayoutParams settingsParams = new FrameLayout.LayoutParams(dp(42), dp(42), Gravity.CENTER);
-        settingsWrap.addView(settingsButton, settingsParams);
-
-        updateNotificationDot = new View(this);
-        GradientDrawable updateDotBackground = new GradientDrawable();
-        updateDotBackground.setShape(GradientDrawable.OVAL);
-        updateDotBackground.setColor(Color.rgb(235, 55, 55));
-        updateNotificationDot.setBackground(updateDotBackground);
-        FrameLayout.LayoutParams dotParams = new FrameLayout.LayoutParams(dp(10), dp(10), Gravity.TOP | Gravity.END);
-        dotParams.setMargins(0, dp(3), dp(2), 0);
-        settingsWrap.addView(updateNotificationDot, dotParams);
-        updateNotificationDot.setVisibility(updateAvailable ? View.VISIBLE : View.GONE);
-        header.addView(settingsWrap, new LinearLayout.LayoutParams(dp(48), dp(44)));
-        main.addView(header, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(compact ? 52 : 58)));
-
-        // Вкладки могут быть шире экрана. Явно показываем это стрелками по краям,
-        // а не надеемся, что пользователь догадается о горизонтальном скролле.
-        FrameLayout tabStrip = new FrameLayout(this);
-        tabStrip.setBackgroundColor(HEADER_BG);
+        // Стрелки — отдельные круги по краям полосы, вкладки прокручиваются между ними
+        // и гаснут к краям прокрутки, не заходя под стрелки.
+        // Полоса режет своих детей по границам — иначе прокрутка рисует вкладки под стрелками.
+        // Кольцо фокуса стрелки помещается в её обёртку с запасом ringRoom.
+        LinearLayout tabStrip = new LinearLayout(this);
+        tabStrip.setOrientation(LinearLayout.HORIZONTAL);
+        tabStrip.setGravity(Gravity.CENTER_VERTICAL);
         appTabStrip = tabStrip;
+        appSectionNav = tabStrip; // совместимость: секции живут в strip
+        homeSectionButtons = null;
+
+        int arrow = phonePlayerSurface() ? btn(40) : btn(56);
+        int arrowBox = arrow + 2 * ringRoom;
+        tabOverflowLeft = tabArrowBox(createTabOverflowHint(R.drawable.ic_v2_chevron_left, false), arrow);
+        LinearLayout.LayoutParams leftArrowLp = new LinearLayout.LayoutParams(arrowBox, arrowBox);
+        leftArrowLp.rightMargin = u(4);
+        if (!phonePlayerSurface()) tabStrip.addView(tabOverflowLeft, leftArrowLp);
+        else tabOverflowLeft.setVisibility(View.GONE);
 
         HorizontalScrollView tabScroll = new HorizontalScrollView(this);
         tabScrollView = tabScroll;
         tabScroll.setHorizontalScrollBarEnabled(false);
+        tabScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
         tabScroll.setFillViewport(false);
-        tabScroll.setClipToPadding(false);
-        tabScroll.setPadding(side + dp(26), dp(2), side + dp(26), dp(4));
-        tabScroll.setBackgroundColor(Color.TRANSPARENT);
+        tabScroll.setHorizontalFadingEdgeEnabled(true);
+        tabScroll.setFadingEdgeLength(u(56));
         tabButtons = new LinearLayout(this);
         tabButtons.setOrientation(LinearLayout.HORIZONTAL);
         tabButtons.setGravity(Gravity.CENTER_VERTICAL);
+        tabButtons.setClipChildren(false);
+        tabButtons.setPadding(ringRoom, 0, ringRoom, 0);
         tabScroll.addView(tabButtons, new HorizontalScrollView.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(42)));
-        tabStrip.addView(tabScroll, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(48)));
+                ViewGroup.LayoutParams.WRAP_CONTENT, pill + 2 * ringRoom));
+        tabStrip.addView(tabScroll, new LinearLayout.LayoutParams(0, pill + 2 * ringRoom, 1f));
 
-        tabOverflowLeft = createTabOverflowHint("‹", false);
-        FrameLayout.LayoutParams leftHintParams = new FrameLayout.LayoutParams(
-                dp(34), dp(40), Gravity.START | Gravity.CENTER_VERTICAL);
-        leftHintParams.setMargins(dp(4), 0, 0, 0);
-        tabStrip.addView(tabOverflowLeft, leftHintParams);
-
-        tabOverflowRight = createTabOverflowHint("›", true);
-        FrameLayout.LayoutParams rightHintParams = new FrameLayout.LayoutParams(
-                dp(34), dp(40), Gravity.END | Gravity.CENTER_VERTICAL);
-        rightHintParams.setMargins(0, 0, dp(4), 0);
-        tabStrip.addView(tabOverflowRight, rightHintParams);
-
+        tabOverflowRight = tabArrowBox(createTabOverflowHint(R.drawable.ic_v2_chevron_right, true), arrow);
+        LinearLayout.LayoutParams rightArrowLp = new LinearLayout.LayoutParams(arrowBox, arrowBox);
+        rightArrowLp.leftMargin = u(4);
+        if (!phonePlayerSurface()) tabStrip.addView(tabOverflowRight, rightArrowLp);
+        else tabOverflowRight.setVisibility(View.GONE);
+        tabStrip.setClipChildren(true);
+        tabScroll.setClipChildren(true);
         tabScroll.setOnScrollChangeListener((v, scrollX, scrollY, oldScrollX, oldScrollY) ->
                 updateTabOverflowHints());
-        main.addView(tabStrip, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(48)));
+        tabScroll.getViewTreeObserver().addOnGlobalLayoutListener(this::updateTabOverflowHints);
+
+        LinearLayout.LayoutParams tabStripParams = phonePortraitUi()
+                ? new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, pill + 2 * ringRoom)
+                : new LinearLayout.LayoutParams(0, pill + 2 * ringRoom, 1f);
+        if (!phonePortraitUi()) tabStripParams.setMargins(u(48) - ringRoom, 0, u(14), 0);
+        else tabStripParams.topMargin = u(8);
+        header.addView(tabStrip, tabStripParams);
+
+        FrameLayout settingsWrap = shCircleButton(R.drawable.ic_v2_settings, pill, u(28));
+        settingsEntry = settingsWrap;
+        settingsWrap.setContentDescription("Настройки");
+        settingsWrap.setOnClickListener(v -> showSettingsDialog());
+        updateNotificationDot = new View(this);
+        updateNotificationDot.setBackground(new ShellUi.Surface().radius(-1f)
+                .fill(SH_HOT[0]).stroke(SH_BG, u(2)));
+        FrameLayout.LayoutParams dotParams = new FrameLayout.LayoutParams(u(12), u(12), Gravity.TOP | Gravity.END);
+        dotParams.setMargins(0, u(8), u(8), 0);
+        settingsWrap.addView(updateNotificationDot, dotParams);
+        updateNotificationDot.setVisibility(updateAvailable ? View.VISIBLE : View.GONE);
+        if (phonePortraitUi()) {
+            View spacer = new View(this);
+            headerTopRow.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
+        }
+        headerTopRow.addView(settingsWrap, new LinearLayout.LayoutParams(pill, pill));
+
+        main.addView(header, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         content = new FrameLayout(this);
-        content.setBackgroundColor(BG);
         main.addView(content, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         buildSearchPanel();
         rebuildTabButtons();
     }
 
+    /** Плитка с существующим логотипом, перекрашенным в белый, и «Сиди и смотри» Medeo ExtraBold. */
+    private View shellBrand() {
+        LinearLayout brand = new LinearLayout(this);
+        brand.setOrientation(LinearLayout.HORIZONTAL);
+        brand.setGravity(Gravity.CENTER_VERTICAL);
+        brand.setClipChildren(false);
+        float brandCss = phonePortraitUi() ? 30f : (phoneLandscapeUi() ? 28f : 34f);
+        float brandTileCss = phonePlayerSurface() ? 48f : 64f;
+        brand.addView(brandTile(brandTileCss, 20f, true),
+                new LinearLayout.LayoutParams(u(brandTileCss), u(brandTileCss)));
+        TextView first = shDisplay("Сиди", brandCss, 800, SH_INK);
+        TextView middle = shDisplay("и", brandCss, 800, SH_HOT[0]);
+        TextView last = shDisplay("смотри", brandCss, 800, SH_INK);
+        for (TextView part : new TextView[]{first, middle, last}) part.setLetterSpacing(-0.02f);
+        ShellUi.gradientText(middle, SH_HOT);
+        int space = Math.round(first.getPaint().measureText(" "));
+        LinearLayout.LayoutParams firstLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        firstLp.leftMargin = u(16);
+        brand.addView(first, firstLp);
+        LinearLayout.LayoutParams middleLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        middleLp.leftMargin = space;
+        brand.addView(middle, middleLp);
+        LinearLayout.LayoutParams lastLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lastLp.leftMargin = space;
+        brand.addView(last, lastLp);
+        return brand;
+    }
+
+    private View brandTile(float sizeCss, float radiusCss, boolean glow) {
+        FrameLayout tile = new FrameLayout(this);
+        ShellUi.Surface bg = new ShellUi.Surface().radius(u(radiusCss)).gradient(135f, SH_BRAND);
+        if (glow) bg.glow(ShellUi.alpha(0xFF2E83, 0.45f), u(30), u(10));
+        tile.setBackground(bg);
+        ImageView mark = new ImageView(this);
+        mark.setImageResource(R.drawable.ic_brand_sofa);
+        mark.setColorFilter(Color.WHITE, PorterDuff.Mode.SRC_IN);
+        mark.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        tile.addView(mark, new FrameLayout.LayoutParams(
+                u(sizeCss * 0.64f), u(sizeCss * 0.6f), Gravity.CENTER));
+        return tile;
+    }
+
     private void buildSearchPanel() {
         searchScroll = new ScrollView(this);
         searchScroll.setFillViewport(true);
         searchScroll.setClipToPadding(false);
-        searchScroll.setBackgroundColor(BG);
+        searchScroll.setClipChildren(false);
+        searchScroll.setFocusable(false);
+        searchScroll.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
+        searchScroll.setVerticalScrollBarEnabled(false);
+        searchScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
 
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
-        int side = compact ? dp(14) : dp(34);
-        panel.setPadding(side, dp(compact ? 14 : 18), side, dp(58));
-        searchScroll.addView(panel, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        panel.setClipChildren(false);
+        panel.setClipToPadding(false);
+        int headerBottom = u(76) + btn(64) / 2 + u(8);
+        int homeTop = phonePlayerSurface() ? u(10) : Math.max(u(12), u(140) - headerBottom);
+        panel.setPadding(shellSide(), homeTop, shellSide(), shellSide());
+        searchScroll.addView(panel, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        TextView title = text("Что будем смотреть", compact ? 26 : 32, TEXT);
-        title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        title.setPadding(dp(2), 0, 0, dp(compact ? 14 : 18));
-        panel.addView(title, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        // 0) Ближайшие серии своих списков — короткая лента над поиском.
+        scheduleStrip = new HorizontalScrollView(this);
+        scheduleStrip.setHorizontalScrollBarEnabled(false);
+        scheduleStrip.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        scheduleStrip.setFocusable(false);
+        scheduleStrip.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+        scheduleStrip.setVisibility(View.GONE);
+        scheduleList = new LinearLayout(this);
+        scheduleList.setOrientation(LinearLayout.HORIZONTAL);
+        scheduleList.setGravity(Gravity.CENTER_VERTICAL);
+        scheduleStrip.addView(scheduleList, new HorizontalScrollView.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, u(46)));
+        LinearLayout.LayoutParams scheduleLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, u(46));
+        scheduleLp.bottomMargin = u(18);
+        panel.addView(scheduleStrip, scheduleLp);
+
+        // 1) Поиск-пилюля на всю ширину (top 140, высота 84).
+        searchSectionBlock = new LinearLayout(this);
+        searchSectionBlock.setOrientation(LinearLayout.VERTICAL);
+        searchSectionBlock.setClipChildren(false);
+        panel.addView(searchSectionBlock, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         final LinearLayout searchRow = new LinearLayout(this);
         searchRow.setOrientation(LinearLayout.HORIZONTAL);
         searchRow.setGravity(Gravity.CENTER_VERTICAL);
-        searchRow.setPadding(dp(8), dp(5), dp(5), dp(5));
-        searchRow.setBackground(roundedStroke(PANEL_2, BORDER, 15, 1));
+        searchRow.setPadding(phonePlayerSurface() ? u(14) : u(34), 0,
+                phonePlayerSurface() ? u(8) : u(10), 0);
+        searchRow.setClipChildren(false);
 
-        ImageView searchIcon = new ImageView(this);
-        searchIcon.setImageResource(R.drawable.ic_search);
-        searchIcon.setColorFilter(lightTheme ? ACCENT : TEXT);
-        searchIcon.setAlpha(0.72f);
-        searchIcon.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
-        searchRow.addView(searchIcon, new LinearLayout.LayoutParams(dp(42), dp(50)));
+        ImageView searchIcon = shIcon(R.drawable.ic_v2_search, ShellUi.alpha(SH_INK, 0.55f));
+        searchRow.addView(searchIcon, new LinearLayout.LayoutParams(u(30), u(30)));
 
-        queryInput = new EditText(this);
+        queryInput = new EditText(this, null, 0, R.style.SidiSearchEdit);
         queryInput.setSingleLine(true);
-        queryInput.setTextColor(TEXT);
-        queryInput.setHintTextColor(MUTED);
-        queryInput.setHint("Поиск фильма или сериала");
-        queryInput.setTextSize(compact ? 16 : 18);
-        queryInput.setPadding(dp(2), 0, dp(10), 0);
-        queryInput.setBackgroundColor(Color.TRANSPARENT);
+        queryInput.setTextColor(SH_INK);
+        queryInput.setHintTextColor(ShellUi.alpha(SH_INK, 0.55f));
+        queryInput.setHint("Фильм, сериал или ссылка");
+        queryInput.setTextSize(TypedValue.COMPLEX_UNIT_PX, textPx(phonePlayerSurface() ? 22 : 30));
+        queryInput.setTypeface(ShellUi.font(this, ShellUi.INTER, 400, 30));
+        queryInput.setIncludeFontPadding(false);
+        queryInput.setPadding(u(18), 0, u(18), 0);
+        queryInput.setHighlightColor(ShellUi.alpha(SH_HOT[0], 0.35f));
         queryInput.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
-        queryInput.setOnFocusChangeListener((v, focused) -> searchRow.setBackground(roundedStroke(
-                focused ? FOCUS_BG : PANEL_2,
-                focused ? ACCENT : BORDER, 15, focused ? 2 : 1)));
+        queryInput.setInputType(android.text.InputType.TYPE_CLASS_TEXT);
+        styleQueryField();
+        searchRow.addView(queryInput, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+
+        FrameLayout go = new FrameLayout(this);
+        shFocusable(go);
+        go.setContentDescription("Найти");
+        go.addView(shIcon(R.drawable.ic_v2_search, Color.WHITE),
+                new FrameLayout.LayoutParams(u(28), u(28), Gravity.CENTER));
+        Runnable restyleGo = () -> {
+            ShellUi.Surface bg = shHot(-1f);
+            if (go.isFocused()) {
+                bg.ring(0f, u(5), ShellUi.alpha(0xFFFFFF, 0.9f))
+                        .glow(ShellUi.alpha(SH_HOT[0], 0.55f), u(40), u(12));
+            }
+            go.setBackground(bg);
+        };
+        restyleGo.run();
+        shOnFocus(go, restyleGo, 1f);
+        go.setOnClickListener(v -> startSearch());
+        int goSize = phonePlayerSurface() ? u(48) : u(64);
+        searchRow.addView(go, new LinearLayout.LayoutParams(goSize, goSize));
+
+        final int fieldFill = shellDay ? SH_GLASS : ShellUi.alpha(0xFFFFFF, 0.07f);
+        Runnable restyleSearch = () -> {
+            boolean focused = queryInput.hasFocus();
+            searchRow.setBackground(new ShellUi.Surface().radius(-1f)
+                    .fill(focused ? SH_GLASS_HI : fieldFill)
+                    .stroke(focused ? ShellUi.alpha(SH_INK, 0.45f) : SH_EDGE, focused ? u(2) : hair()));
+            searchIcon.setColorFilter(focused ? SH_INK : ShellUi.alpha(SH_INK, 0.55f), PorterDuff.Mode.SRC_IN);
+            invalidateShell();
+        };
+        restyleSearch.run();
+        queryInput.setOnFocusChangeListener((v, focused) -> {
+            restyleSearch.run();
+            if (focused && SystemClock.elapsedRealtime() > searchClosedUntil) searchHistoryClosed = false;
+            v.post(this::syncSearchHistory);
+        });
         queryInput.setOnEditorActionListener((v, actionId, event) -> {
-            if (actionId == EditorInfo.IME_ACTION_SEARCH || (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER)) {
+            if (actionId == EditorInfo.IME_ACTION_SEARCH
+                    || (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER)) {
                 startSearch();
                 return true;
             }
             return false;
         });
-        searchRow.addView(queryInput, new LinearLayout.LayoutParams(0, dp(54), 1f));
+        queryInput.setId(View.generateViewId());
+        queryInput.setOnKeyListener((v, keyCode, event) -> {
+            if (event.getAction() != KeyEvent.ACTION_DOWN || keyCode != KeyEvent.KEYCODE_DPAD_DOWN) {
+                return false;
+            }
+            if (searchHistoryBlock == null || searchHistoryBlock.getVisibility() != View.VISIBLE) return false;
+            if (searchHistoryBlock.getChildCount() == 0) return false;
+            View first = searchHistoryBlock.getChildAt(0);
+            first.setFocusableInTouchMode(true);
+            first.requestFocus();
+            return true;
+        });
+        queryInput.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) { }
+            @Override public void afterTextChanged(Editable s) {
+                if (queryInput.hasFocus() && !searchHistoryApplying
+                        && SystemClock.elapsedRealtime() > searchClosedUntil) searchHistoryClosed = false;
+                queryInput.post(() -> syncSearchHistory());
+            }
+        });
+        queryInput.post(this::styleQueryField);
+        searchSectionBlock.addView(searchRow, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, phonePlayerSurface() ? u(56) : u(84)));
 
-        ImageButton searchButton = imageButton(R.drawable.ic_search, true);
-        searchButton.setContentDescription("Найти");
-        searchButton.setOnClickListener(v -> startSearch());
-        LinearLayout.LayoutParams sbp = new LinearLayout.LayoutParams(dp(52), dp(48));
-        sbp.setMargins(dp(4), 0, 0, 0);
-        searchRow.addView(searchButton, sbp);
-        panel.addView(searchRow, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(60)));
+        searchHistoryBlock = new LinearLayout(this);
+        searchHistoryBlock.setOrientation(LinearLayout.VERTICAL);
+        searchHistoryBlock.setClipChildren(false);
+        searchHistoryBlock.setVisibility(View.GONE);
+        LinearLayout.LayoutParams historyLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        historyLp.topMargin = u(10);
+        searchSectionBlock.addView(searchHistoryBlock, historyLp);
 
-        LinearLayout statusRow = new LinearLayout(this);
+        final LinearLayout statusRow = new LinearLayout(this);
         statusRow.setOrientation(LinearLayout.HORIZONTAL);
         statusRow.setGravity(Gravity.CENTER_VERTICAL);
-        statusRow.setPadding(dp(3), dp(7), 0, 0);
+        statusRow.setPadding(u(34), u(14), 0, 0);
+        statusRow.setVisibility(View.GONE);
         searchProgress = new ProgressBar(this);
         searchProgress.setVisibility(View.GONE);
-        statusRow.addView(searchProgress, new LinearLayout.LayoutParams(dp(18), dp(18)));
-        statusText = text("", compact ? 11 : 12, MUTED);
-        statusText.setPadding(dp(8), 0, 0, 0);
-        statusRow.addView(statusText, new LinearLayout.LayoutParams(0, dp(25), 1f));
-        panel.addView(statusRow);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            searchProgress.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(SH_HOT[0]));
+        }
+        statusRow.addView(searchProgress, new LinearLayout.LayoutParams(u(28), u(28)));
+        statusText = shText("", 21, 500, SH_MUTE);
+        statusText.setPadding(u(12), 0, 0, 0);
+        statusText.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) { }
+            @Override public void afterTextChanged(Editable s) {
+                statusRow.setVisibility(s.length() > 0 ? View.VISIBLE : View.GONE);
+            }
+        });
+        statusRow.addView(statusText, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        searchSectionBlock.addView(statusRow);
 
-        LinearLayout resultsHeader = (LinearLayout) sectionTitle("Результаты поиска", "");
-        resultsHeader.setPadding(0, dp(compact ? 14 : 20), 0, dp(9));
-        panel.addView(resultsHeader);
         resultsList = new LinearLayout(this);
         resultsList.setOrientation(LinearLayout.VERTICAL);
-        resultsList.setClipToPadding(false);
-        resultsList.setPadding(0, 0, 0, dp(3));
-        panel.addView(resultsList, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        resultsList.setClipChildren(false);
+        searchSectionBlock.addView(resultsList, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        panel.addView(sectionTitle("Недавние", ""));
-        HorizontalScrollView recentScroll = new HorizontalScrollView(this);
-        recentScroll.setHorizontalScrollBarEnabled(false);
-        recentScroll.setClipToPadding(false);
+        // 2) Ряд: hero 1110×514 + колонка «Недавние» (top 256).
+        LinearLayout homeMainRow = new LinearLayout(this);
+        homeMainRow.setOrientation(phonePortraitUi() ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+        homeMainRow.setGravity(Gravity.TOP);
+        homeMainRow.setClipChildren(false);
+        LinearLayout.LayoutParams homeRowParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        homeRowParams.topMargin = phonePlayerSurface() ? u(16) : u(32);
+        panel.addView(homeMainRow, homeRowParams);
+
+        continueSectionBlock = new LinearLayout(this);
+        continueSectionBlock.setOrientation(LinearLayout.VERTICAL);
+        continueSectionBlock.setClipChildren(false);
+        homeHeroTitle = shText("", 22, 600, SH_INK); // заголовок секции в макете не показывается
+        continueList = new LinearLayout(this);
+        continueList.setOrientation(LinearLayout.VERTICAL);
+        continueList.setClipChildren(false);
+        continueSectionBlock.addView(continueList, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        if (phonePortraitUi()) {
+            homeMainRow.addView(continueSectionBlock, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, phoneHeroHeight()));
+        } else if (phoneLandscapeUi()) {
+            homeMainRow.addView(continueSectionBlock, new LinearLayout.LayoutParams(
+                    0, phoneHeroHeight(), 1.35f));
+        } else {
+            homeMainRow.addView(continueSectionBlock, new LinearLayout.LayoutParams(u(1110), u(514)));
+        }
+
+        recentsSectionBlock = new LinearLayout(this);
+        recentsSectionBlock.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout recentHead = new LinearLayout(this);
+        recentHead.setOrientation(LinearLayout.HORIZONTAL);
+        recentHead.setGravity(Gravity.CENTER_VERTICAL);
+        TextView recentTitle = shDisplay("Недавние", 36, 700, SH_INK);
+        recentTitle.setLetterSpacing(-0.02f);
+        recentHead.addView(recentTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        recentHead.setClipChildren(false);
+        recentsSectionBlock.setClipChildren(false);
+        // Пилюля выше строки заголовка и с полями: отрицательные поля держат подпись на месте макета.
+        LinearLayout.LayoutParams allLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, u(46));
+        allLp.topMargin = -u(4);
+        allLp.bottomMargin = -u(4);
+        allLp.rightMargin = -u(12);
+        recentHead.addView(recentsAllPill(), allLp);
+        recentsSectionBlock.addView(recentHead, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         recentList = new LinearLayout(this);
-        recentList.setOrientation(LinearLayout.HORIZONTAL);
-        recentList.setPadding(0, 0, dp(8), dp(4));
-        recentScroll.addView(recentList, new HorizontalScrollView.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        panel.addView(recentScroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        recentList.setOrientation(LinearLayout.VERTICAL);
+        ScrollView recentScroll = new ScrollView(this);
+        recentScroll.setVerticalScrollBarEnabled(false);
+        recentScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        recentScroll.setFocusable(false);
+        recentScroll.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
+        recentScroll.addView(recentList, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        recentsSectionBlock.addView(recentScroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 4 * (u(108) + u(12 * densityScale()))));
+        LinearLayout.LayoutParams recentParams = phonePortraitUi()
+                ? new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT)
+                : new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        recentParams.leftMargin = phonePortraitUi() ? 0 : (phoneLandscapeUi() ? u(16) : u(32));
+        if (phonePortraitUi()) recentParams.topMargin = u(16);
+        homeMainRow.addView(recentsSectionBlock, recentParams);
 
-        panel.addView(sectionTitle("Избранное", ""));
+        // 3) Избранное — полка постеров 200×300 до правого края экрана (top 806).
+        favoritesSectionBlock = new LinearLayout(this);
+        favoritesSectionBlock.setOrientation(LinearLayout.VERTICAL);
+        favoritesSectionBlock.setClipChildren(false);
+        LinearLayout favHead = new LinearLayout(this);
+        favHead.setOrientation(LinearLayout.HORIZONTAL);
+        favHead.setGravity(Gravity.CENTER_VERTICAL);
+        TextView favTitle = shDisplay("Хочу посмотреть", 36, 700, SH_INK);
+        favTitle.setLetterSpacing(-0.02f);
+        favHead.addView(favTitle);
+        favoritesCountLabel = shText("0", 20, 700, SH_INK);
+        favoritesCountLabel.setGravity(Gravity.CENTER);
+        favoritesCountLabel.setPadding(u(12), 0, u(12), 0);
+        favoritesCountLabel.setBackground(new ShellUi.Surface().radius(u(15))
+                .fill(ShellUi.alpha(SH_INK, 0.14f)));
+        LinearLayout.LayoutParams countLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, u(34));
+        countLp.leftMargin = u(14);
+        favHead.addView(favoritesCountLabel, countLp);
+        favoritesSectionBlock.addView(favHead, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         HorizontalScrollView favScroll = new HorizontalScrollView(this);
         favScroll.setHorizontalScrollBarEnabled(false);
+        favScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
         favScroll.setClipToPadding(false);
+        favScroll.setClipChildren(false);
+        favScroll.setPadding(shellSide(), u(20), shellSide(), shellSide());
         favoritesList = new LinearLayout(this);
         favoritesList.setOrientation(LinearLayout.HORIZONTAL);
-        favoritesList.setPadding(0, 0, dp(8), dp(4));
-        favScroll.addView(favoritesList, new HorizontalScrollView.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        panel.addView(favScroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        favoritesList.setClipChildren(false);
+        favScroll.addView(favoritesList, new HorizontalScrollView.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams favScrollLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        favScrollLp.leftMargin = -shellSide();
+        favScrollLp.rightMargin = -shellSide();
+        favoritesSectionBlock.addView(favScroll, favScrollLp);
+        LinearLayout.LayoutParams favParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        favParams.topMargin = u(36);
+        panel.addView(favoritesSectionBlock, favParams);
+
+        homeHeroSubtitle = shText("", 12, 400, SH_MUTE); // retained for API compat; not shown as page hero
+        applyHomeSectionVisibility();
     }
 
-    private View sectionTitle(String title, String subtitle) {
+    private void styleQueryField() {
+        if (queryInput == null) return;
+        clearFieldChrome(queryInput);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            GradientDrawable cursor = new GradientDrawable();
+            cursor.setColor(SH_HOT[0]);
+            cursor.setSize(Math.max(2, u(3)), u(34));
+            queryInput.setTextCursorDrawable(cursor);
+        }
+    }
+
+    private void syncSearchHistory() {
+        if (searchHistoryBlock == null || queryInput == null || store == null) return;
+        View focus = getCurrentFocus();
+        boolean inList = focus != null && isInside(focus, searchHistoryBlock);
+        String typed = queryInput.getText() == null ? "" : queryInput.getText().toString().trim();
+        boolean show = !searchHistoryClosed && (queryInput.hasFocus() || inList);
+        List<String> shown = new ArrayList<>();
+        if (show) {
+            String prefix = typed.toLowerCase(Locale.ROOT);
+            for (String query : store.searchHistory()) {
+                if (query.equalsIgnoreCase(typed)) continue;
+                if (prefix.isEmpty() || query.toLowerCase(Locale.ROOT).startsWith(prefix)) shown.add(query);
+            }
+        }
+        if (!show || shown.isEmpty()) {
+            if (inList) return;
+            searchHistorySignature = "";
+            searchHistoryBlock.removeAllViews();
+            searchHistoryBlock.setVisibility(View.GONE);
+            queryInput.setNextFocusDownId(View.NO_ID);
+            return;
+        }
+        String signature = TextUtils.join("\n", shown);
+        if (!signature.equals(searchHistorySignature) || searchHistoryBlock.getChildCount() != shown.size()) {
+            searchHistorySignature = signature;
+            searchHistoryBlock.removeAllViews();
+            View previous = queryInput;
+            for (int i = 0; i < shown.size(); i++) {
+                View row = searchHistoryRow(shown.get(i));
+                row.setNextFocusUpId(previous.getId());
+                if (previous != queryInput) previous.setNextFocusDownId(row.getId());
+                searchHistoryBlock.addView(row);
+                previous = row;
+            }
+        }
+        searchHistoryBlock.setVisibility(View.VISIBLE);
+        if (searchHistoryBlock.getChildCount() > 0) {
+            queryInput.setNextFocusDownId(searchHistoryBlock.getChildAt(0).getId());
+        }
+    }
+
+    private View searchHistoryRow(String query) {
         LinearLayout row = new LinearLayout(this);
+        row.setId(View.generateViewId());
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(0, dp(compact ? 24 : 28), 0, dp(10));
-        TextView heading = text(title.toUpperCase(Locale.ROOT), compact ? 13 : 14, Color.rgb(132, 196, 255));
-        heading.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        heading.setLetterSpacing(0.06f);
-        row.addView(heading);
-        if (subtitle != null && !subtitle.trim().isEmpty()) {
-            TextView meta = text(subtitle, compact ? 10 : 11, MUTED);
-            meta.setPadding(dp(10), dp(2), 0, 0);
-            row.addView(meta);
-        }
-        View line = new View(this);
-        line.setBackgroundColor(Color.rgb(25, 38, 54));
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(1), 1f);
-        lp.setMargins(dp(14), dp(3), 0, 0);
-        row.addView(line, lp);
+        row.setPadding(u(22), 0, u(22), 0);
+        shFocusable(row);
+        row.setFocusableInTouchMode(true);
+        row.setContentDescription("История поиска: " + query);
+        row.setOnClickListener(v -> {
+            searchHistoryApplying = true;
+            searchHistoryClosed = true;
+            queryInput.setText(query);
+            searchHistoryApplying = false;
+            startSearch();
+        });
+        row.setOnKeyListener((v, keyCode, event) -> {
+            if (event.getAction() != KeyEvent.ACTION_DOWN || keyCode != KeyEvent.KEYCODE_DPAD_UP) return false;
+            if (searchHistoryBlock == null || searchHistoryBlock.getChildAt(0) != row) return false;
+            queryInput.requestFocus();
+            return true;
+        });
+        ImageView icon = shIcon(R.drawable.ic_v2_history, SH_MUTE);
+        row.addView(icon, new LinearLayout.LayoutParams(u(22), u(22)));
+        TextView label = shText(query, 24, 500, SH_INK);
+        LinearLayout.LayoutParams labelLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        labelLp.leftMargin = u(14);
+        row.addView(label, labelLp);
+        Runnable restyle = () -> {
+            boolean focused = row.isFocused();
+            row.setBackground(focused
+                    ? new ShellUi.Surface().radius(u(22)).fill(SH_ON).ring(0f, u(5), SH_RING)
+                    : shGlass(u(22)));
+            label.setTextColor(focused ? SH_ON_INK : SH_INK);
+            icon.setColorFilter(focused ? SH_ON_INK : SH_MUTE, PorterDuff.Mode.SRC_IN);
+        };
+        restyle.run();
+        shOnFocus(row, () -> {
+            restyle.run();
+            row.post(this::syncSearchHistory);
+        }, 1f);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, u(58));
+        lp.topMargin = searchHistoryBlock.getChildCount() == 0 ? 0 : u(8);
+        row.setLayoutParams(lp);
         return row;
     }
 
+    private void refreshSchedule() {
+        if (scheduleStrip == null || store == null) return;
+        String queryKey = scheduleQueryKey();
+        if (!queryKey.equals(scheduleQueryKey)) {
+            scheduleQueryKey = queryKey;
+            scheduleLoaded = false;
+            scheduleLines = new ArrayList<>();
+        }
+        renderScheduleStrip();
+        if (queryKey.isEmpty() || scheduleLoaded || scheduleInFlight) return;
+        if (SystemClock.elapsedRealtime() < scheduleRetryAt) return;
+        List<MyShowsSchedule.Query> queries = scheduleQueries();
+        if (queries.isEmpty()) return;
+        scheduleInFlight = true;
+        int generation = ++scheduleGeneration;
+        ioPool.execute(() -> {
+            MyShowsSchedule.Result result = MyShowsSchedule.load(queries);
+            handler.post(() -> {
+                if (generation != scheduleGeneration) return;
+                scheduleInFlight = false;
+                if (!queryKey.equals(scheduleQueryKey)) return;
+                if (!result.reachedApi) {
+                    scheduleRetryAt = SystemClock.elapsedRealtime() + 60_000L;
+                    return;
+                }
+                scheduleLines = result.lines;
+                scheduleLoaded = true;
+                StringBuilder shown = new StringBuilder();
+                for (MyShowsSchedule.Line line : result.lines) {
+                    if (shown.length() > 0) shown.append(" | ");
+                    shown.append(line.text);
+                }
+                Log.i("SidiSchedule", "shows=" + queries.size()
+                        + " reached=" + result.reachedApi
+                        + " lines=" + result.lines.size()
+                        + " text=" + shown);
+                renderScheduleStrip();
+            });
+        });
+    }
+
+    private String scheduleQueryKey() {
+        StringBuilder out = new StringBuilder();
+        for (MovieRecord record : scheduleShows()) out.append(record.key).append('\n');
+        return out.toString();
+    }
+
+    /** Сериалы из «сейчас смотрю» и «Хочу посмотреть», без общего каталога. */
+    private List<MovieRecord> scheduleShows() {
+        LinkedHashMap<String, MovieRecord> shows = new LinkedHashMap<>();
+        if (store == null) return new ArrayList<>();
+        for (MovieRecord record : store.favorites()) {
+            if (isSeries(record) && record.key != null && !record.key.isEmpty()) shows.put(record.key, record);
+        }
+        for (MovieRecord record : store.recents()) {
+            if (!isWatchingSeries(record) || record.key == null || record.key.isEmpty()) continue;
+            shows.put(record.key, record);
+        }
+        return new ArrayList<>(shows.values());
+    }
+
+    private boolean isWatchingSeries(MovieRecord record) {
+        return isSeries(record) && hasWatchProgress(record);
+    }
+
+    private List<MyShowsSchedule.Query> scheduleQueries() {
+        List<MyShowsSchedule.Query> queries = new ArrayList<>();
+        for (MovieRecord record : scheduleShows()) {
+            queries.add(new MyShowsSchedule.Query(
+                    displayTitle(record), record.year, MyShowsSchedule.kinopoiskIdOf(record.key)));
+        }
+        return queries;
+    }
+
+    private void renderScheduleStrip() {
+        if (scheduleStrip == null || scheduleList == null) return;
+        scheduleList.removeAllViews();
+        if (scheduleLines == null || scheduleLines.isEmpty()) {
+            scheduleStrip.setVisibility(View.GONE);
+            return;
+        }
+        for (MyShowsSchedule.Line line : scheduleLines) {
+            TextView pill = shText(line.text, 22, 600, SH_INK);
+            pill.setGravity(Gravity.CENTER_VERTICAL);
+            pill.setPadding(u(18), 0, u(18), 0);
+            pill.setMaxWidth(u(720));
+            pill.setBackground(shGlass(u(23)));
+            pill.setFocusable(false);
+            pill.setContentDescription(line.text);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, u(46));
+            lp.rightMargin = u(12);
+            scheduleList.addView(pill, lp);
+        }
+        scheduleStrip.setVisibility(View.VISIBLE);
+    }
+
+    private void applyShellPalette() {
+        // App metrics exclude the hidden TV nav bar (1920×984); the shell is drawn edge to edge.
+        android.util.DisplayMetrics dm = new android.util.DisplayMetrics();
+        getWindowManager().getDefaultDisplay().getRealMetrics(dm);
+        if (dm.widthPixels <= 0 || dm.heightPixels <= 0) dm = getResources().getDisplayMetrics();
+        screenWidthPx = dm.widthPixels;
+        screenHeightPx = dm.heightPixels;
+        float scale;
+        if (phonePlayerSurface()) {
+            float density = dm.density > 0f ? dm.density : getResources().getDisplayMetrics().density;
+            float widthDp = dm.widthPixels / density;
+            float heightDp = dm.heightPixels / density;
+            boolean landscape = widthDp > heightDp;
+            float shortDp = Math.min(widthDp, heightDp);
+            // PHONE_SHELL_ADAPTIVE: 64 px макета → доля короткой стороны, а не 64 dp.
+            float pillDp = landscape
+                    ? clampFloat(heightDp * 0.108f, 34f, 42f)
+                    : clampFloat(shortDp * 0.102f, 36f, 44f);
+            if (shortDp >= 600f) pillDp = clampFloat(shortDp * 0.072f, 40f, 48f);
+            scale = density * (pillDp / 64f);
+        } else {
+            scale = Math.min(dm.widthPixels / 1920f, dm.heightPixels / 1080f);
+        }
+        shellScale = scale > 0f ? scale : 1f;
+        phoneBuiltOrientation = getResources().getConfiguration().orientation;
+        shellDay = lightTheme;
+        if (shellDay) {
+            SH_BG = 0xFFF4F1FF;
+            SH_INK = 0xFF140F2E;
+            SH_INK_SOFT = ShellUi.alpha(SH_INK, 0.88f);
+            SH_MUTE = ShellUi.alpha(SH_INK, 0.62f);
+            SH_GLASS = ShellUi.alpha(0xFFFFFF, 0.62f);
+            SH_GLASS_HI = ShellUi.alpha(0xFFFFFF, 0.86f);
+            SH_EDGE = ShellUi.alpha(SH_INK, 0.10f);
+            SH_RING = ShellUi.alpha(0xFF2E83, 0.30f);
+            SH_ON = 0xFF140F2E;
+            SH_ON_INK = Color.WHITE;
+            SH_ON_SUB = ShellUi.alpha(0xFFFFFF, 0.70f);
+            SH_ON_CHIP = ShellUi.alpha(0xFFFFFF, 0.16f);
+            SH_TRACK = ShellUi.alpha(SH_INK, 0.14f);
+        } else {
+            SH_BG = 0xFF0B0820;
+            SH_INK = Color.WHITE;
+            SH_INK_SOFT = ShellUi.alpha(0xFFFFFF, 0.88f);
+            SH_MUTE = ShellUi.alpha(0xFFFFFF, 0.66f);
+            SH_GLASS = ShellUi.alpha(0xFFFFFF, 0.08f);
+            SH_GLASS_HI = ShellUi.alpha(0xFFFFFF, 0.16f);
+            SH_EDGE = ShellUi.alpha(0xFFFFFF, 0.12f);
+            SH_RING = ShellUi.alpha(0xFFFFFF, 0.22f);
+            SH_ON = Color.WHITE;
+            SH_ON_INK = 0xFF140F2E;
+            SH_ON_SUB = 0xFF6E66A0;
+            SH_ON_CHIP = 0xFFEFEAFF;
+            SH_TRACK = ShellUi.alpha(0xFFFFFF, 0.18f);
+        }
+        if (accentStrength <= 0) SH_HOT = new int[]{0xFFD0609A, 0xFFD8936C};
+        else if (accentStrength >= 2) SH_HOT = new int[]{0xFFFF0A78, 0xFFFF6A1A};
+        else SH_HOT = new int[]{0xFFFF2E83, 0xFFFF7A3D};
+    }
+
+    private Drawable shellBackdrop(boolean settings) {
+        float k = shellDay ? 0.5f : 1f;
+        if (settings) {
+            return new ShellUi.Backdrop(SH_BG,
+                    new float[]{0.08f, 0.40f, 800f, 700f, 0.70f, 0f, 800f, 560f, 1f, 1f, 900f, 600f},
+                    new int[]{ShellUi.alpha(0x7A5CFF, 0.42f * k), ShellUi.alpha(0xFF2E83, 0.24f * k),
+                            ShellUi.alpha(0x28C8FF, 0.20f * k)});
+        }
+        return new ShellUi.Backdrop(SH_BG,
+                new float[]{0.18f, 0.52f, 900f, 620f, 0.62f, 0.30f, 700f, 520f,
+                        0.96f, 0.70f, 820f, 600f, 0.40f, 1.12f, 900f, 400f},
+                new int[]{ShellUi.alpha(0x7A5CFF, 0.45f * k), ShellUi.alpha(0xFF2E83, 0.28f * k),
+                        ShellUi.alpha(0x28C8FF, 0.22f * k), ShellUi.alpha(0xFF7A3D, 0.22f * k)});
+    }
+
+    /** CSS px макета 1920×1080 → px экрана. */
+    private int u(float css) {
+        return Math.round(css * shellScale);
+    }
+
+    private boolean phonePortraitUi() {
+        return phonePlayerSurface()
+                && getResources().getConfiguration().orientation
+                == Configuration.ORIENTATION_PORTRAIT;
+    }
+
+    private boolean phoneLandscapeUi() {
+        return phonePlayerSurface() && !phonePortraitUi();
+    }
+
+    /** Боковые поля оболочки: на ТВ как в макете, на телефоне узкие. */
+    private int shellSide() {
+        if (!phonePlayerSurface()) return u(72);
+        return u(phonePortraitUi() ? 16 : 20);
+    }
+
+    private int phoneHeroHeight() {
+        int basis = screenHeightPx > 0 ? screenHeightPx : getResources().getDisplayMetrics().heightPixels;
+        if (phoneLandscapeUi()) return Math.max(u(168), Math.round(basis * 0.56f));
+        return Math.max(u(210), Math.round(basis * 0.32f));
+    }
+
+    private float hair() {
+        return Math.max(1f, shellScale);
+    }
+
+    private float textPx(float css) {
+        return css * shellScale * uiTextScale;
+    }
+
+    private int btn(float css) {
+        return Math.round(css * shellScale * uiButtonScale);
+    }
+
+    private float densityScale() {
+        if ("dense".equals(listDensity)) return 0.7f;
+        if ("comfortable".equals(listDensity)) return 1.45f;
+        return 1f;
+    }
+
+    private TextView shText(String value, float css, int weight, int color) {
+        return shText(value, css, weight, color, ShellUi.INTER);
+    }
+
+    private TextView shDisplay(String value, float css, int weight, int color) {
+        return shText(value, css, weight, color, ShellUi.MEDEO);
+    }
+
+    private TextView shText(String value, float css, int weight, int color, String font) {
+        TextView t = new TextView(this);
+        t.setText(value);
+        t.setTextColor(color);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_PX, textPx(css));
+        t.setTypeface(ShellUi.font(this, font, weight, css));
+        t.setIncludeFontPadding(false);
+        t.setSingleLine(true);
+        t.setEllipsize(TextUtils.TruncateAt.END);
+        return t;
+    }
+
+    private ShellUi.Surface shGlass(float radiusPx) {
+        return new ShellUi.Surface().radius(radiusPx).fill(SH_GLASS).stroke(SH_EDGE, hair());
+    }
+
+    private ShellUi.Surface shHot(float radiusPx) {
+        return new ShellUi.Surface().radius(radiusPx).gradient(100f, SH_HOT);
+    }
+
+    private ImageView shIcon(int res, int color) {
+        ImageView icon = new ImageView(this);
+        icon.setImageResource(res);
+        icon.setColorFilter(color, PorterDuff.Mode.SRC_IN);
+        icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        icon.setFocusable(false);
+        icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        return icon;
+    }
+
+    private void shFocusable(View view) {
+        view.setFocusable(true);
+        view.setClickable(true);
+        ensureNoSystemFocus(view);
+    }
+
+    /** Кольца и свечение рисуются за границами view: после смены фокуса перерисовываем весь экран. */
+    private void shOnFocus(View view, Runnable restyle, float scale) {
+        view.setOnFocusChangeListener((v, focused) -> {
+            restyle.run();
+            if (scale != 1f) {
+                float to = focused ? scale : 1f;
+                v.animate().cancel();
+                v.animate().scaleX(to).scaleY(to).setDuration(animMs(160))
+                        .setUpdateListener(a -> invalidateShell()).start();
+            }
+            invalidateShell();
+        });
+    }
+
+    private void invalidateShell() {
+        if (shellRoot == null) return;
+        // Full-root invalidation also redraws the player WebView and stutters video.
+        if (activeTab != null && activeTab.webView != null) {
+            if (appHeader != null) appHeader.invalidate();
+            return;
+        }
+        shellRoot.invalidate();
+    }
+
+    private static boolean isInside(View view, View ancestor) {
+        View v = view;
+        while (v != null) {
+            if (v == ancestor) return true;
+            android.view.ViewParent parent = v.getParent();
+            v = parent instanceof View ? (View) parent : null;
+        }
+        return false;
+    }
+
+    /** Круглая glass-кнопка шапки и настроек; в фокусе — белая с кольцом. */
+    private FrameLayout shCircleButton(int iconRes, int size, int iconSize) {
+        FrameLayout button = new FrameLayout(this);
+        shFocusable(button);
+        button.setClipChildren(false);
+        ImageView icon = shIcon(iconRes, SH_INK);
+        button.addView(icon, new FrameLayout.LayoutParams(iconSize, iconSize, Gravity.CENTER));
+        Runnable restyle = () -> {
+            boolean focused = button.isFocused();
+            button.setBackground(focused
+                    ? new ShellUi.Surface().radius(-1f).fill(SH_ON).ring(0f, u(6), SH_RING)
+                    : shGlass(-1f));
+            icon.setColorFilter(focused ? SH_ON_INK : SH_INK, PorterDuff.Mode.SRC_IN);
+        };
+        restyle.run();
+        shOnFocus(button, restyle, 1f);
+        return button;
+    }
+
+    private static boolean isSeries(MovieRecord record) {
+        if (record == null) return false;
+        if ("series".equals(record.type) || record.shownSeason() > 0 || record.shownEpisode() > 0) return true;
+        String title = record.title == null ? "" : record.title.toLowerCase(Locale.ROOT);
+        return title.contains("сериал");
+    }
+
+    private static String displayTitle(MovieRecord record) {
+        String title = record == null || record.title == null ? "" : record.title.trim();
+        title = title.replaceAll("\\s*\\((мини-)?сериал[^)]*\\)", "").trim();
+        return title.isEmpty() ? "Без названия" : title;
+    }
+
+    private static String formatDuration(long seconds) {
+        long minutes = Math.max(0L, Math.round(seconds / 60.0));
+        long h = minutes / 60;
+        long m = minutes % 60;
+        if (h > 0 && m > 0) return h + " ч " + m + " мин";
+        if (h > 0) return h + " ч";
+        return m + " мин";
+    }
+
+    private static float watchFraction(MovieRecord record) {
+        if (record == null || record.durationSeconds <= 0 || record.positionSeconds <= 0) return 0f;
+        return Math.max(0f, Math.min(1f, record.positionSeconds / (float) record.durationSeconds));
+    }
+
+    private View shProgress(float fraction, int width, int height, int track) {
+        FrameLayout bar = new FrameLayout(this);
+        bar.setBackground(new ShellUi.Surface().radius(height / 2f).fill(track));
+        View fill = new View(this);
+        fill.setBackground(shHot(height / 2f));
+        bar.addView(fill, new FrameLayout.LayoutParams(
+                Math.max(height, Math.round(width * fraction)), height));
+        return bar;
+    }
+
+    /** Пилюля-бейдж: 40px в hero, 34px на постерах. */
+    private TextView shBadge(String value, float heightCss, float textCss, int weight, float spacing,
+                             Drawable background, int color) {
+        TextView badge = shText(value, textCss, weight, color);
+        badge.setLetterSpacing(spacing);
+        badge.setGravity(Gravity.CENTER);
+        badge.setPadding(u(heightCss * 0.45f), 0, u(heightCss * 0.45f), 0);
+        badge.setBackground(background);
+        badge.setHeight(u(heightCss));
+        return badge;
+    }
+
+    private void rebuildHomeSectionNav() {
+        // Главная теперь первая вкладка в единой полосе (rebuildTabButtons).
+    }
+
+    private LinearLayout.LayoutParams homeSectionChipParams() {
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        p.setMargins(0, 0, dp(8), 0);
+        return p;
+    }
+
+    private View createHomeSectionChip(String label, String section) {
+        ImageView homeIcon = shIcon(R.drawable.ic_v2_home, SH_INK);
+        return shTabPill(label, activeTab == null, homeIcon, false,
+                v -> selectHomeSection(section), null);
+    }
+
+    /**
+     * Пилюля шапки макета: glass 64px, выбранная — белая; фокус добавляет кольцо 6px.
+     * Крестик сессии виден только у выбранной пилюли или в фокусе, чтобы ряд совпадал с макетом.
+     */
+    private LinearLayout shTabPill(String title, boolean selected, ImageView lead, boolean avatar,
+                                   View.OnClickListener click, View.OnClickListener closeClick) {
+        int leadSize = avatar ? btn(42) : btn(24);
+        LinearLayout pill = new LinearLayout(this);
+        pill.setOrientation(LinearLayout.HORIZONTAL);
+        pill.setGravity(Gravity.CENTER_VERTICAL);
+        pill.setClipChildren(false);
+        shFocusable(pill);
+        pill.setContentDescription(title);
+        pill.setOnClickListener(click);
+        pill.setPadding(avatar ? btn(12) : btn(22), 0, closeClick == null ? btn(28) : btn(12), 0);
+        pill.addView(lead, new LinearLayout.LayoutParams(leadSize, leadSize));
+
+        TextView label = shText(title, phonePlayerSurface() ? 20 : 24, 600, SH_INK_SOFT);
+        LinearLayout.LayoutParams labelLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        labelLp.leftMargin = btn(12);
+        pill.addView(label, labelLp);
+
+        final FrameLayout close;
+        final ImageView closeIcon;
+        if (closeClick != null) {
+            close = new FrameLayout(this);
+            shFocusable(close);
+            close.setContentDescription("Закрыть " + title);
+            close.setOnClickListener(closeClick);
+            closeIcon = shIcon(R.drawable.ic_v2_x, SH_INK);
+            close.addView(closeIcon, new FrameLayout.LayoutParams(btn(26), btn(26), Gravity.CENTER));
+            int closeSize = phonePlayerSurface() ? btn(40) : btn(64);
+            LinearLayout.LayoutParams closeLp = new LinearLayout.LayoutParams(closeSize, closeSize);
+            closeLp.leftMargin = btn(8);
+            pill.addView(close, closeLp);
+        } else {
+            close = null;
+            closeIcon = null;
+        }
+
+        Runnable restyle = () -> {
+            boolean focused = pill.hasFocus();
+            boolean lit = selected || focused;
+            ShellUi.Surface bg = lit ? new ShellUi.Surface().radius(-1f).fill(SH_ON) : shGlass(-1f);
+            if (focused) bg.ring(0f, u(6), SH_RING);
+            pill.setBackground(bg);
+            label.setTextColor(lit ? SH_ON_INK : SH_INK_SOFT);
+            if (!avatar) lead.setColorFilter(lit ? SH_ON_INK : SH_INK, PorterDuff.Mode.SRC_IN);
+            if (close != null) {
+                close.setVisibility(lit ? View.VISIBLE : View.GONE);
+                boolean closeFocused = close.isFocused();
+                close.setBackground(new ShellUi.Surface().radius(-1f).fill(closeFocused
+                        ? SH_HOT[0] : ShellUi.alpha(lit ? SH_ON_INK : SH_INK, 0.10f)));
+                closeIcon.setColorFilter(closeFocused ? Color.WHITE : (lit ? SH_ON_INK : SH_INK),
+                        PorterDuff.Mode.SRC_IN);
+            }
+            invalidateShell();
+        };
+        restyle.run();
+        // hasFocus() у пилюли обновляется уже после колбэка ребёнка — стилизуем следующим кадром.
+        pill.setOnFocusChangeListener((v, focused) -> pill.post(restyle));
+        if (close != null) close.setOnFocusChangeListener((v, focused) -> pill.post(restyle));
+        if (close != null) {
+            // The pill is focusable, so DPAD search never enters the child. Right from the
+            // tab lands on the close control; left returns to the tab.
+            pill.setOnKeyListener((v, keyCode, event) -> {
+                if (event.getAction() != KeyEvent.ACTION_DOWN || keyCode != KeyEvent.KEYCODE_DPAD_RIGHT) {
+                    return false;
+                }
+                close.setVisibility(View.VISIBLE);
+                close.requestFocus();
+                return true;
+            });
+            close.setOnKeyListener((v, keyCode, event) -> {
+                if (event.getAction() != KeyEvent.ACTION_DOWN || keyCode != KeyEvent.KEYCODE_DPAD_LEFT) {
+                    return false;
+                }
+                pill.requestFocus();
+                return true;
+            });
+        }
+        return pill;
+    }
+
+    private ImageView shAvatar(MovieRecord record) {
+        ShellUi.FocalImageView image = new ShellUi.FocalImageView(this);
+        image.setFocus(0.5f, 0.28f);
+        image.setBackground(new ShellUi.Surface().radius(-1f).fill(ShellUi.alpha(SH_INK, 0.14f)));
+        image.setClipToOutline(true);
+        image.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        loadImage(record.posterUrl, record.sourceUrl, image);
+        return image;
+    }
+
+    private void selectHomeSection(String section) {
+        if (section == null || section.isEmpty()) section = HOME_SECTION_SEARCH;
+        homeSection = section;
+        if (activeTab != null) {
+            showSearch();
+            return;
+        }
+        applyHomeSectionVisibility();
+        rebuildHomeSectionNav();
+        if (HOME_SECTION_SEARCH.equals(homeSection) && queryInput != null) {
+            queryInput.requestFocus();
+        }
+    }
+
+    private void applyHomeSectionVisibility() {
+        if (searchSectionBlock != null) searchSectionBlock.setVisibility(View.VISIBLE);
+        boolean showHistory = isHomeHistoryEnabled();
+        boolean showFavorites = isHomeFavoritesEnabled();
+        boolean hasContinue = hasContinueMovies();
+        if (continueSectionBlock != null) {
+            continueSectionBlock.setVisibility(View.VISIBLE);
+        }
+        if (recentsSectionBlock != null) {
+            recentsSectionBlock.setVisibility(showHistory ? View.VISIBLE : View.GONE);
+        }
+        if (favoritesSectionBlock != null) {
+            favoritesSectionBlock.setVisibility(showFavorites ? View.VISIBLE : View.GONE);
+        }
+        if (homeHeroTitle != null) {
+            homeHeroTitle.setText(hasContinue ? "Продолжить просмотр" : "Начать просмотр");
+        }
+    }
+
+    private boolean hasContinueMovies() {
+        if (store == null) return false;
+        for (MovieRecord record : store.recents()) {
+            if (hasWatchProgress(record)) return true;
+        }
+        return false;
+    }
+
+    private static boolean hasWatchProgress(MovieRecord record) {
+        if (record == null) return false;
+        if (record.positionSeconds > 0 || record.shownSeason() > 0 || record.shownEpisode() > 0) return true;
+        return !record.shownTranslation().isEmpty();
+    }
+
     private void refreshHome() {
+        View focus = getCurrentFocus();
+        boolean refocusHero = focus == null || (continueList != null && isInside(focus, continueList))
+                || (recentList != null && isInside(focus, recentList))
+                || (favoritesList != null && isInside(focus, favoritesList));
+        renderContinue();
         renderRecents();
         renderFavorites();
+        applyHomeSectionVisibility();
+        refreshSchedule();
+        if (refocusHero && activeTab == null && !shellOverlayOpen() && heroFocusTarget != null) {
+            heroFocusTarget.requestFocus();
+        }
+    }
+
+    private MovieRecord continueRecord() {
+        for (MovieRecord record : store.recents()) {
+            if (hasWatchProgress(record)) return record;
+        }
+        return null;
     }
 
     private void renderContinue() {
+        if (continueList == null) return;
         continueList.removeAllViews();
-        int count = 0;
-        for (MovieRecord record : store.recents()) {
-            if (record.positionSeconds <= 0 && record.season <= 0 && record.episode <= 0 &&
-                    (record.translation == null || record.translation.trim().isEmpty())) continue;
-            continueList.addView(continueCard(record));
-            if (++count >= 12) break;
-        }
-        if (count == 0) continueList.addView(emptyState("Здесь появится то, что ты начал смотреть."));
+        heroFocusTarget = null;
+        heroFavoriteButton = null;
+        MovieRecord hero = continueRecord();
+        continueList.addView(hero == null ? emptyHero() : continueHeroCard(hero), new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     }
 
     private void renderFavorites() {
+        if (favoritesList == null) return;
         favoritesList.removeAllViews();
         List<MovieRecord> favorites = store.favorites();
+        if (favoritesCountLabel != null) favoritesCountLabel.setText(String.valueOf(favorites.size()));
         if (favorites.isEmpty()) {
-            favoritesList.addView(emptyState("Здесь появятся фильмы со звёздочкой."));
+            favoritesList.addView(emptyState("Отметь фильм сердечком — он появится на этой полке."),
+                    new LinearLayout.LayoutParams(u(640), ViewGroup.LayoutParams.WRAP_CONTENT));
             return;
         }
-        for (MovieRecord record : favorites) favoritesList.addView(movieCard(record, false));
+        for (MovieRecord record : favorites) favoritesList.addView(favoritePosterCard(record));
     }
 
+    /** Колонка «Недавние» без фильма из hero — как в макете («Все 5», показаны 4 других). */
     private void renderRecents() {
+        if (recentList == null) return;
         recentList.removeAllViews();
         List<MovieRecord> recents = store.recents();
-        if (recents.isEmpty()) {
-            recentList.addView(emptyState("Открой фильм — он останется здесь."));
-            return;
+        if (recentsAllLabel != null) recentsAllLabel.setText("Все " + recents.size());
+        MovieRecord hero = continueRecord();
+        int n = 0;
+        for (MovieRecord record : recents) {
+            if (hero != null && hero.key != null && hero.key.equals(record.key)) continue;
+            recentList.addView(recentRow(record, n == 0));
+            if (++n >= 12) break;
         }
-        for (MovieRecord record : recents) recentList.addView(movieCard(record, true));
+        if (n == 0) {
+            View empty = emptyState(recents.isEmpty() ? "История пуста." : "Других фильмов пока нет.");
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.topMargin = u(16);
+            recentList.addView(empty, lp);
+        }
+    }
+
+    /** «Все N ›» над колонкой «Недавних»: в покое — подпись макета, в фокусе — белая пилюля. */
+    private View recentsAllPill() {
+        LinearLayout pill = new LinearLayout(this);
+        pill.setOrientation(LinearLayout.HORIZONTAL);
+        pill.setGravity(Gravity.CENTER_VERTICAL);
+        pill.setPadding(u(16), 0, u(12), 0);
+        pill.setClipChildren(false);
+        shFocusable(pill);
+        pill.setContentDescription("Все недавние");
+        TextView label = shText("Все", 22, 600, SH_MUTE);
+        recentsAllLabel = label;
+        pill.addView(label);
+        ImageView chevron = shIcon(R.drawable.ic_v2_chevron_right, SH_MUTE);
+        LinearLayout.LayoutParams chevronLp = new LinearLayout.LayoutParams(u(20), u(20));
+        chevronLp.leftMargin = u(4);
+        pill.addView(chevron, chevronLp);
+        Runnable restyle = () -> {
+            boolean focused = pill.isFocused();
+            pill.setBackground(focused
+                    ? new ShellUi.Surface().radius(-1f).fill(SH_ON).ring(0f, u(5), SH_RING)
+                    : null);
+            int ink = focused ? SH_ON_INK : SH_MUTE;
+            label.setTextColor(ink);
+            chevron.setColorFilter(ink, PorterDuff.Mode.SRC_IN);
+        };
+        restyle.run();
+        shOnFocus(pill, restyle, 1f);
+        pill.setOnClickListener(v -> showRecentsPage());
+        recentsAllButton = pill;
+        return pill;
+    }
+
+    private boolean shellOverlayOpen() {
+        return settingsOverlay != null || recentsOverlay != null;
+    }
+
+    /** Все недавние — страница оболочки поверх главной: шапка как у настроек и сетка карточек в 3 колонки. */
+    private void showRecentsPage() {
+        dismissRecentsPage();
+        List<MovieRecord> recents = store.recents();
+        FrameLayout root = new FrameLayout(this);
+        root.setBackground(shellBackdrop(false));
+        root.setClickable(true);
+        root.setClipChildren(false);
+
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.setClipChildren(false);
+        FrameLayout back = shCircleButton(R.drawable.ic_v2_arrow_left, btn(64), btn(28));
+        back.setContentDescription("Назад на главную");
+        back.setOnClickListener(v -> closeRecentsPage(true));
+        top.addView(back, new LinearLayout.LayoutParams(btn(64), btn(64)));
+        TextView title = shDisplay("Недавние", phonePlayerSurface() ? 30 : 58, 800, SH_INK);
+        title.setLetterSpacing(-0.03f);
+        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        titleLp.leftMargin = u(24);
+        top.addView(title, titleLp);
+        TextView count = shText(String.valueOf(recents.size()), 24, 700, SH_INK);
+        count.setGravity(Gravity.CENTER);
+        count.setPadding(u(14), 0, u(14), 0);
+        count.setBackground(new ShellUi.Surface().radius(-1f).fill(ShellUi.alpha(SH_INK, 0.14f)));
+        LinearLayout.LayoutParams countLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, u(40));
+        countLp.leftMargin = u(18);
+        top.addView(count, countLp);
+        FrameLayout.LayoutParams topLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, phonePlayerSurface() ? u(56) : u(84));
+        topLp.leftMargin = shellSide();
+        topLp.rightMargin = shellSide();
+        topLp.topMargin = phonePlayerSurface() ? u(12) : u(44);
+        root.addView(top, topLp);
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setVerticalScrollBarEnabled(false);
+        scroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        scroll.setClipToPadding(false);
+        scroll.setFocusable(false);
+        scroll.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
+        scroll.setPadding(shellSide(), phonePlayerSurface() ? u(8) : u(8),
+                shellSide(), phonePlayerSurface() ? u(24) : u(72));
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(list, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        int columns = phonePortraitUi() ? 1 : (phoneLandscapeUi() ? 2 : 3);
+        View first = null;
+        LinearLayout row = null;
+        for (int i = 0; i < recents.size(); i++) {
+            if (i % columns == 0) {
+                row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, u(108));
+                if (i > 0) rowLp.topMargin = u(16 * densityScale());
+                list.addView(row, rowLp);
+            }
+            MovieRecord record = recents.get(i);
+            View card = recentRow(record, false);
+            card.setOnClickListener(v -> {
+                closeRecentsPage(false);
+                openRecord(record);
+            });
+            LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+            if (i % columns > 0) cardLp.leftMargin = u(24);
+            row.addView(card, cardLp);
+            if (first == null) first = card;
+        }
+        int rest = recents.size() % columns;
+        if (row != null && rest > 0) {
+            for (int i = rest; i < columns; i++) {
+                LinearLayout.LayoutParams spacerLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+                spacerLp.leftMargin = u(24);
+                row.addView(new View(this), spacerLp);
+            }
+        }
+        if (recents.isEmpty()) {
+            list.addView(emptyState("История пуста. Открой фильм — он появится здесь."),
+                    new LinearLayout.LayoutParams(
+                            phonePlayerSurface() ? ViewGroup.LayoutParams.MATCH_PARENT : u(640),
+                            ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
+        FrameLayout.LayoutParams scrollLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        scrollLp.topMargin = phonePlayerSurface() ? u(80) : u(160);
+        root.addView(scroll, scrollLp);
+
+        recentsOverlay = root;
+        ViewGroup host = shellRoot != null ? shellRoot : appRoot;
+        if (appRoot != null && host != appRoot) appRoot.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+        host.addView(root, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        View current = getCurrentFocus();
+        if (current != null) current.clearFocus();
+        focusShell(first != null ? first : back);
+    }
+
+    private void dismissRecentsPage() {
+        if (recentsOverlay == null) return;
+        ViewGroup parent = (ViewGroup) recentsOverlay.getParent();
+        if (parent != null) parent.removeView(recentsOverlay);
+        recentsOverlay = null;
+        if (appRoot != null && settingsOverlay == null) {
+            appRoot.setDescendantFocusability(ViewGroup.FOCUS_BEFORE_DESCENDANTS);
+        }
+    }
+
+    private void closeRecentsPage(boolean refocusAll) {
+        dismissRecentsPage();
+        if (refocusAll) focusShell(recentsAllButton);
+    }
+
+    /** Фокус с пульта и после касания: иначе requestFocus молча не срабатывает в touch mode. */
+    private void focusShell(View view) {
+        if (view == null) return;
+        view.setFocusableInTouchMode(true);
+        view.post(view::requestFocus);
     }
 
     private View emptyState(String message) {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setGravity(Gravity.CENTER_VERTICAL);
-        card.setPadding(dp(20), dp(14), dp(20), dp(14));
-        card.setBackground(roundedStroke(PANEL_2, BORDER, 16, 1));
-        TextView title = text("Здесь пока ничего нет", compact ? 15 : 16, TEXT);
-        title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        card.addView(title, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(28)));
-        TextView body = text(message, compact ? 12 : 13, MUTED);
-        body.setMaxLines(2);
-        card.addView(body, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(42)));
-        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(dp(compact ? 290 : 370), dp(96));
-        p.setMargins(0, 0, dp(12), 0);
-        card.setLayoutParams(p);
+        card.setPadding(u(28), u(22), u(28), u(22));
+        card.setBackground(shGlass(u(26)));
+        card.addView(shText("Пока пусто", 25, 700, SH_INK));
+        TextView body = shText(message, 21, 400, SH_MUTE);
+        body.setSingleLine(false);
+        body.setMaxLines(3);
+        body.setPadding(0, u(6), 0, 0);
+        card.addView(body);
         return card;
     }
 
-    private View continueCard(MovieRecord record) {
-        int width = dp(compact ? 236 : 292);
-        int imageHeight = dp(compact ? 132 : 164);
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(6), dp(6), dp(6), dp(8));
-        card.setBackground(roundedStroke(Color.rgb(16, 18, 23), Color.rgb(39, 41, 48), 15, 1));
-        card.setFocusable(true);
-        card.setClickable(true);
-        card.setOnClickListener(v -> openRecord(record));
-        card.setOnFocusChangeListener((v, focused) -> {
-            v.animate().scaleX(focused ? 1.035f : 1f).scaleY(focused ? 1.035f : 1f).setDuration(120).start();
-            v.setBackground(roundedStroke(
-                    focused ? Color.rgb(16, 35, 55) : Color.rgb(16, 18, 23),
-                    focused ? ACCENT : Color.rgb(39, 41, 48), 15, focused ? 2 : 1));
-        });
+    private String watchTimeLabel(MovieRecord record) {
+        if (record == null || record.positionSeconds <= 0) return "";
+        if (record.durationSeconds > 0) {
+            return MovieRecord.formatTime(record.positionSeconds) + " / "
+                    + MovieRecord.formatTime(record.durationSeconds);
+        }
+        return MovieRecord.formatTime(record.positionSeconds);
+    }
 
-        FrameLayout art = posterBox(record, width - dp(12), imageHeight);
-        card.addView(art, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, imageHeight));
 
-        TextView name = text(record.title, compact ? 14 : 16, TEXT);
-        name.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        name.setMaxLines(1);
-        name.setPadding(dp(4), dp(8), dp(4), 0);
-        card.addView(name, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(31)));
+    /** Hero «Продолжить» 1110×514: кадр с CSS-фильтром, два оверлея, бейджи, Medeo 92, прогресс, действия. */
+    private View continueHeroCard(MovieRecord record) {
+        FrameLayout card = heroShell();
+        FrameLayout art = (FrameLayout) card.getChildAt(0);
 
-        String progress = record.progressLabel();
-        TextView progressText = text(progress.isEmpty() ? "Продолжить" : progress,
-                compact ? 11 : 12, Color.rgb(126, 196, 255));
-        progressText.setMaxLines(1);
-        progressText.setPadding(dp(4), 0, dp(4), 0);
-        card.addView(progressText, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(25)));
+        ShellUi.FocalImageView image = new ShellUi.FocalImageView(this);
+        image.setFocus(0.5f, 0.28f);
+        image.setColorFilter(new ColorMatrixColorFilter(ShellUi.cssFilter(1.35f, 1.05f, -8f)));
+        image.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        art.addView(image, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        loadImage(heroImageUrl(record.posterUrl), record.sourceUrl, image);
 
-        if (record.durationSeconds > 0 && record.positionSeconds > 0) {
-            FrameLayout track = new FrameLayout(this);
-            track.setBackground(rounded(Color.rgb(48, 50, 56), 2));
-            View fill = new View(this);
-            fill.setBackground(rounded(ACCENT, 2));
-            float ratio = Math.min(1f, (float) record.positionSeconds / (float) record.durationSeconds);
-            track.addView(fill, new FrameLayout.LayoutParams(Math.max(dp(8), Math.round((width - dp(20)) * ratio)), dp(3)));
-            LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(3));
-            tp.setMargins(dp(4), dp(2), dp(4), 0);
-            card.addView(track, tp);
+        View sideShade = new View(this);
+        sideShade.setBackground(new ShellUi.Surface().radius(0f).gradient(90f,
+                new int[]{0xF21A0A3C, 0xC7280E50, 0x263C145A, 0x003C145A},
+                new float[]{0f, 0.34f, 0.62f, 0.80f}));
+        art.addView(sideShade, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        View bottomShade = new View(this);
+        bottomShade.setBackground(new ShellUi.Surface().radius(0f).gradient(0f,
+                new int[]{0xD9140830, 0x00140830}, new float[]{0f, 0.45f}));
+        art.addView(bottomShade, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        LinearLayout in = heroContent(card);
+        boolean series = isSeries(record);
+        LinearLayout badges = new LinearLayout(this);
+        badges.setOrientation(LinearLayout.HORIZONTAL);
+        badges.addView(shBadge(series ? "Сериал" : "Фильм", 40, 19, 600, 0.02f,
+                new ShellUi.Surface().radius(-1f).fill(ShellUi.alpha(0xFFFFFF, 0.16f)), Color.WHITE));
+        in.addView(badges);
+        addHeroTitle(in, displayTitle(record));
+        Log.i("SidiHome", "hero title=" + displayTitle(record)
+                + " badge=" + (series ? "Сериал" : "Фильм")
+                + " orangeContinue=false"
+                + " season=" + record.shownSeasonEpisode());
+
+        List<String> meta = new ArrayList<>();
+        if (record.year != null && !record.year.trim().isEmpty()) meta.add(record.year.trim());
+        if (series) {
+            String episode = record.shownSeasonEpisode();
+            meta.add(episode.isEmpty() ? "Сериал" : episode);
+        } else if (record.durationSeconds > 0) {
+            meta.add(formatDuration(record.durationSeconds));
+        }
+        String voice = record.shownTranslation();
+        if (!voice.isEmpty()) meta.add(voice);
+        if (!meta.isEmpty()) {
+            TextView metaLine = shText("", phonePlayerSurface() ? 15 : 26, 400, ShellUi.alpha(0xFFFFFF, 0.8f));
+            metaLine.setText(bulletLine(meta, ShellUi.alpha(0xFFFFFF, 0.4f), metaLine.getPaint()));
+            if (phonePlayerSurface()) {
+                metaLine.setSingleLine(false);
+                metaLine.setMaxLines(2);
+                metaLine.setEllipsize(TextUtils.TruncateAt.END);
+            }
+            LinearLayout.LayoutParams metaLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            metaLp.topMargin = phonePlayerSurface() ? u(8) : u(18);
+            in.addView(metaLine, metaLp);
         }
 
-        LinearLayout.LayoutParams outer = new LinearLayout.LayoutParams(width, ViewGroup.LayoutParams.WRAP_CONTENT);
-        outer.setMargins(0, 0, dp(12), dp(4));
-        card.setLayoutParams(outer);
-        return card;
-    }
+        String left = remainingLabel(record);
+        float fraction = watchFraction(record);
+        if (left.isEmpty() && record.positionSeconds > 0) {
+            left = "Остановились на " + MovieRecord.formatTime(record.positionSeconds);
+        }
+        if (left != null) {
+            LinearLayout progress = new LinearLayout(this);
+            progress.setOrientation(LinearLayout.HORIZONTAL);
+            progress.setGravity(Gravity.CENTER_VERTICAL);
+            if (fraction > 0f) {
+                int barW = phonePlayerSurface() ? u(phoneLandscapeUi() ? 140 : 160) : u(380);
+                progress.addView(shProgress(fraction, barW, phonePlayerSurface() ? u(6) : u(8),
+                                ShellUi.alpha(0xFFFFFF, 0.18f)),
+                        new LinearLayout.LayoutParams(barW, phonePlayerSurface() ? u(6) : u(8)));
+            }
+            TextView leftLabel = shText(left, phonePlayerSurface() ? 16 : 23, 600, ShellUi.alpha(0xFFFFFF, 0.85f));
+            if (phonePlayerSurface()) {
+                leftLabel.setSingleLine(false);
+                leftLabel.setMaxLines(2);
+            }
+            LinearLayout.LayoutParams leftLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            if (fraction > 0f) leftLp.leftMargin = u(18);
+            progress.addView(leftLabel, leftLp);
+            LinearLayout.LayoutParams progressLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            progressLp.topMargin = phonePlayerSurface() ? u(10) : u(28);
+            in.addView(progress, progressLp);
+        }
 
-    private View movieCard(MovieRecord record, boolean showDelete) {
-        int width = dp(compact ? 138 : 170);
-        int posterHeight = dp(compact ? 194 : 238);
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(5), dp(5), dp(5), dp(7));
-        card.setBackground(roundedStroke(PANEL_2, BORDER, 14, 1));
-        card.setFocusable(true);
-        card.setClickable(true);
-        card.setOnClickListener(v -> openRecord(record));
-        card.setOnFocusChangeListener((v, focused) -> {
-            v.animate().scaleX(focused ? 1.05f : 1f).scaleY(focused ? 1.05f : 1f).setDuration(120).start();
-            v.setBackground(roundedStroke(
-                    focused ? FOCUS_BG : PANEL_2,
-                    focused ? ACCENT : BORDER, 14, focused ? 2 : 1));
-        });
+        LinearLayout actions = heroActions(in);
+        View cta = heroCta(R.drawable.ic_v2_play, "Продолжить", v -> openRecord(record));
+        actions.addView(cta, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, phonePlayerSurface() ? btn(52) : btn(78)));
+        heroFocusTarget = cta;
 
-        card.addView(posterBox(record, width - dp(10), posterHeight),
-                new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, posterHeight));
-
-        TextView name = text(record.title, compact ? 13 : 15, TEXT);
-        name.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        name.setMaxLines(2);
-        name.setPadding(dp(3), dp(7), dp(3), 0);
-        card.addView(name, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(compact ? 42 : 47)));
-
-        String metaValue = ("series".equals(record.type) ? "Сериал" : "Фильм") +
-                (record.year.isEmpty() ? "" : "  ·  " + record.year);
-        TextView meta = text(metaValue, compact ? 10 : 11, MUTED);
-        meta.setPadding(dp(3), 0, dp(3), 0);
-        card.addView(meta, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(22)));
-
-        LinearLayout actions = new LinearLayout(this);
-        actions.setOrientation(LinearLayout.HORIZONTAL);
-        actions.setGravity(Gravity.CENTER_VERTICAL);
-        Button favorite = smallButton(record.favorite ? "★" : "☆");
-        favorite.setOnClickListener(v -> {
+        FrameLayout heart = heroRoundButton(R.drawable.ic_v2_heart,
+                record.favorite ? 0xFFFF4B91 : ShellUi.alpha(0xFFFFFF, 0.72f), 30,
+                record.favorite ? "Убрать из «Хочу посмотреть»" : "Хочу посмотреть");
+        heart.setOnClickListener(v -> {
             record.favorite = !record.favorite;
             store.update(record);
             refreshHome();
             refreshPlayerToolbars();
+            if (heroFavoriteButton != null) heroFavoriteButton.requestFocus();
         });
-        actions.addView(favorite, new LinearLayout.LayoutParams(0, dp(36), 1f));
-        Button edit = smallButton("✎");
-        edit.setOnClickListener(v -> showEditDialog(record));
-        LinearLayout.LayoutParams ep = new LinearLayout.LayoutParams(0, dp(36), 1f);
-        ep.setMargins(dp(4), 0, 0, 0);
-        actions.addView(edit, ep);
-        if (showDelete) {
-            Button delete = smallButton("×");
-            delete.setContentDescription("Удалить из истории " + record.title);
-            delete.setOnClickListener(v -> {
-                store.removeRecent(record.key);
-                refreshHome();
-            });
-            LinearLayout.LayoutParams xp = new LinearLayout.LayoutParams(0, dp(36), 1f);
-            xp.setMargins(dp(4), 0, 0, 0);
-            actions.addView(delete, xp);
-        }
-        card.addView(actions, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(39)));
+        heroFavoriteButton = heart;
+        int heroRound = phonePlayerSurface() ? btn(52) : btn(76);
+        LinearLayout.LayoutParams heartLp = new LinearLayout.LayoutParams(heroRound, heroRound);
+        heartLp.leftMargin = phonePlayerSurface() ? u(8) : u(16);
+        actions.addView(heart, heartLp);
 
-        LinearLayout.LayoutParams outer = new LinearLayout.LayoutParams(width, ViewGroup.LayoutParams.WRAP_CONTENT);
-        outer.setMargins(0, 0, dp(10), dp(4));
-        card.setLayoutParams(outer);
+        FrameLayout restart = heroRoundButton(R.drawable.ic_v2_restart, Color.WHITE, 28, "Смотреть сначала");
+        restart.setOnClickListener(v -> restartRecord(record));
+        LinearLayout.LayoutParams restartLp = new LinearLayout.LayoutParams(heroRound, heroRound);
+        restartLp.leftMargin = phonePlayerSurface() ? u(8) : u(16);
+        actions.addView(restart, restartLp);
         return card;
     }
 
-    private FrameLayout posterBox(MovieRecord record, int width, int height) {
+    /** Пустой hero: тот же блок макета, вместо кадра — фирменный градиент и путь к поиску. */
+    private View emptyHero() {
+        FrameLayout card = heroShell();
+        FrameLayout art = (FrameLayout) card.getChildAt(0);
+        art.setBackground(new ShellUi.Surface().radius(u(36)).gradient(135f,
+                shellDay ? 0xFF6A4CF0 : 0xFF3A2380, shellDay ? 0xFFE0307A : 0xFF7A1F63));
+        LinearLayout in = heroContent(card);
+        in.addView(shBadge("Начать".toUpperCase(Locale.ROOT), 40, 19, 700, 0.06f, shHot(-1f), Color.WHITE));
+        addHeroTitle(in, "Что посмотрим?");
+        TextView hint = shText("Найди фильм или вставь ссылку — продолжение появится здесь.",
+                26, 400, ShellUi.alpha(0xFFFFFF, 0.8f));
+        hint.setSingleLine(false);
+        hint.setMaxLines(2);
+        LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        hintLp.topMargin = u(18);
+        in.addView(hint, hintLp);
+        LinearLayout actions = heroActions(in);
+        View cta = heroCta(R.drawable.ic_v2_search, "Найти фильм", v -> {
+            if (queryInput != null) queryInput.requestFocus();
+        });
+        actions.addView(cta, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, phonePlayerSurface() ? btn(52) : btn(78)));
+        heroFocusTarget = cta;
+        return card;
+    }
+
+    /** Внешняя рамка hero: свечение 0 40 100 фиолетовым и внутренний слой с обрезкой по радиусу 36. */
+    private FrameLayout heroShell() {
+        FrameLayout card = new FrameLayout(this);
+        card.setClipChildren(false);
+        card.setBackground(new ShellUi.Surface().radius(u(36)).fill(0xFF1A1240)
+                .glow(ShellUi.alpha(0x7A5CFF, 0.38f), u(100), u(40)));
+        FrameLayout art = new FrameLayout(this);
+        art.setBackground(new ShellUi.Surface().radius(u(36)).fill(0xFF1A1240));
+        art.setClipToOutline(true);
+        art.setForeground(new ShellUi.Surface().radius(u(36)).stroke(ShellUi.alpha(0xFFFFFF, 0.12f), hair()));
+        card.addView(art, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        return card;
+    }
+
+    private LinearLayout heroContent(FrameLayout card) {
+        LinearLayout in = new LinearLayout(this);
+        in.setOrientation(LinearLayout.VERTICAL);
+        in.setClipChildren(false);
+        int heroInner = phonePlayerSurface()
+                ? Math.max(u(180), (screenWidthPx > 0 ? screenWidthPx
+                : getResources().getDisplayMetrics().widthPixels) - shellSide() * 2 - u(28))
+                : u(720);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                phonePlayerSurface() ? ViewGroup.LayoutParams.MATCH_PARENT : heroInner,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.leftMargin = phonePlayerSurface() ? u(14) : u(56);
+        lp.topMargin = phonePlayerSurface() ? u(12) : u(56);
+        if (phonePlayerSurface()) lp.rightMargin = u(14);
+        card.addView(in, lp);
+        return in;
+    }
+
+    private LinearLayout heroActions(LinearLayout in) {
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        actions.setGravity(Gravity.CENTER_VERTICAL);
+        actions.setClipChildren(false);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = phonePlayerSurface() ? u(12) : u(34);
+        in.addView(actions, lp);
+        return actions;
+    }
+
+    /**
+     * Medeo 800, line-height .98: 92px в одну строку, длинные названия — меньше или в две строки.
+     * Строка CSS ниже глифов шрифта, поэтому разницу отдаём отрицательными полями, а не обрезкой.
+     */
+    private void addHeroTitle(LinearLayout in, String value) {
+        float titleCss = phonePlayerSurface() ? 32f : 92f;
+        TextView title = shDisplay(value, titleCss, 800, Color.WHITE);
+        title.setLetterSpacing(-0.035f);
+        float maxWidth = phonePlayerSurface()
+                ? Math.max(u(140), (phoneLandscapeUi()
+                ? Math.round((screenWidthPx > 0 ? screenWidthPx
+                : getResources().getDisplayMetrics().widthPixels) * 0.52f)
+                : (screenWidthPx > 0 ? screenWidthPx
+                : getResources().getDisplayMetrics().widthPixels)) - shellSide() * 2 - u(36))
+                : u(700);
+        float css = titleCss;
+        float minCss = phonePlayerSurface() ? 22f : 64f;
+        TextPaint probe = new TextPaint(title.getPaint());
+        for (; css > minCss; css -= 2f) {
+            probe.setTextSize(textPx(css));
+            if (probe.measureText(value) <= maxWidth) break;
+        }
+        probe.setTextSize(textPx(css));
+        boolean twoLines = probe.measureText(value) > maxWidth;
+        if (twoLines) css = phonePlayerSurface() ? 24f : 60f;
+        title.setTypeface(ShellUi.font(this, ShellUi.MEDEO, 800, css));
+        title.setTextSize(TypedValue.COMPLEX_UNIT_PX, textPx(css));
+        Paint.FontMetrics fm = title.getPaint().getFontMetrics();
+        float glyphs = fm.descent - fm.ascent;
+        float line = textPx(css) * 0.98f;
+        if (twoLines) {
+            title.setSingleLine(false);
+            title.setMaxLines(2);
+            title.setLineSpacing(line - glyphs, 1f);
+        }
+        int half = Math.round((line - glyphs) / 2f);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = u(26) + half;
+        lp.bottomMargin = half;
+        in.addView(title, lp);
+    }
+
+    private CharSequence bulletLine(List<String> parts, int bulletColor, Paint paint) {
+        float space = Math.max(1f, paint.measureText(" "));
+        int pad = Math.max(1, Math.round(u(12) / space));
+        StringBuilder gap = new StringBuilder();
+        for (int i = 0; i < pad; i++) gap.append(' ');
+        SpannableStringBuilder out = new SpannableStringBuilder();
+        for (int i = 0; i < parts.size(); i++) {
+            if (i > 0) {
+                out.append(gap);
+                int start = out.length();
+                out.append('•');
+                out.setSpan(new ForegroundColorSpan(bulletColor), start, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                out.append(gap);
+            }
+            out.append(parts.get(i));
+        }
+        return out;
+    }
+
+    private View heroCta(int iconRes, String label, View.OnClickListener click) {
+        LinearLayout cta = new LinearLayout(this);
+        cta.setOrientation(LinearLayout.HORIZONTAL);
+        cta.setGravity(Gravity.CENTER_VERTICAL);
+        cta.setClipChildren(false);
+        shFocusable(cta);
+        cta.setContentDescription(label);
+        cta.setPadding(phonePlayerSurface() ? btn(16) : btn(36), 0,
+                phonePlayerSurface() ? btn(18) : btn(44), 0);
+        cta.addView(shIcon(iconRes, 0xFF140F2E), new LinearLayout.LayoutParams(btn(26), btn(26)));
+        TextView text = shText(label, phonePlayerSurface() ? 18 : 27, 700, 0xFF140F2E);
+        LinearLayout.LayoutParams textLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        textLp.leftMargin = btn(14);
+        cta.addView(text, textLp);
+        Runnable restyle = () -> {
+            ShellUi.Surface bg = new ShellUi.Surface().radius(-1f);
+            if (cta.isFocused()) {
+                bg.fill(Color.WHITE).ring(0f, u(6), ShellUi.alpha(0xFFFFFF, 0.22f))
+                        .glow(ShellUi.alpha(SH_HOT[0], 0.55f), u(50), u(18));
+            } else {
+                bg.fill(ShellUi.alpha(0xFFFFFF, 0.9f));
+            }
+            cta.setBackground(bg);
+        };
+        restyle.run();
+        shOnFocus(cta, restyle, 1f);
+        cta.setOnClickListener(click);
+        // The window starts in touch mode after launch, so requestFocus() is ignored; the first
+        // remote key then lands on the default-focus view instead of the first header pill.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) cta.setFocusedByDefault(true);
+        return cta;
+    }
+
+    private FrameLayout heroRoundButton(int iconRes, int iconColor, float iconCss, String description) {
+        FrameLayout button = new FrameLayout(this);
+        shFocusable(button);
+        button.setClipChildren(false);
+        button.setContentDescription(description);
+        ImageView icon = shIcon(iconRes, iconColor);
+        button.addView(icon, new FrameLayout.LayoutParams(btn(iconCss), btn(iconCss), Gravity.CENTER));
+        Runnable restyle = () -> {
+            boolean focused = button.isFocused();
+            ShellUi.Surface bg = new ShellUi.Surface().radius(-1f)
+                    .fill(focused ? Color.WHITE : ShellUi.alpha(0xFFFFFF, 0.16f));
+            if (focused) {
+                bg.ring(0f, u(6), ShellUi.alpha(0xFFFFFF, 0.22f))
+                        .glow(ShellUi.alpha(SH_HOT[0], 0.55f), u(50), u(18));
+            }
+            button.setBackground(bg);
+            boolean plain = (iconColor & 0x00FFFFFF) == 0x00FFFFFF;
+            icon.setColorFilter(focused && plain ? 0xFF140F2E : iconColor, PorterDuff.Mode.SRC_IN);
+        };
+        restyle.run();
+        shOnFocus(button, restyle, 1f);
+        return button;
+    }
+
+    /** «Смотреть сначала»: сбрасываем позицию и перезапускаем открытую вкладку плеера. */
+    private void restartRecord(MovieRecord record) {
+        record.positionSeconds = 0;
+        store.update(record);
+        BrowserTab tab = findTab(record.key);
+        openRecord(record);
+        if (tab != null && tab.webView != null) {
+            tab.playerIsolated = false;
+            tab.playerReady = false;
+            tab.playbackResourceSeen = false;
+            showPlayerShield(tab, "Загружаем плеер…");
+            showPlayerLoading(tab);
+            tab.webView.reload();
+        }
+    }
+
+    /** Для hero берём крупную версию постера: 600×900 у avatars.mds, film_big у старых ссылок. */
+    private String heroImageUrl(String posterUrl) {
+        if (posterUrl == null) return "";
+        String value = posterUrl.trim();
+        if (value.contains("avatars.mds.yandex.net")) {
+            return value.replaceFirst("/(\\d+x\\d*|x\\d+|orig|small|big)/?$", "/600x900");
+        }
+        java.util.regex.Matcher iphone = java.util.regex.Pattern.compile("iphone\\d+_(\\d+)\\.jpg").matcher(value);
+        if (iphone.find()) return "https://st.kp.yandex.net/images/film_big/" + iphone.group(1) + ".jpg";
+        return value;
+    }
+
+    /** Карточка «Недавних» 108px: glass, постер 56×84, название, мета, прогресс, тег «Сериал». */
+    private View recentRow(MovieRecord record, boolean first) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(u(14), 0, u(20), 0);
+        shFocusable(row);
+        row.setFocusableInTouchMode(true);
+        row.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+        row.setContentDescription(displayTitle(record));
+        row.setOnClickListener(v -> openRecord(record));
+        row.setOnKeyListener((v, keyCode, event) -> {
+            if (keyCode != KeyEvent.KEYCODE_DPAD_CENTER && keyCode != KeyEvent.KEYCODE_ENTER
+                    && keyCode != KeyEvent.KEYCODE_NUMPAD_ENTER && keyCode != KeyEvent.KEYCODE_BUTTON_A) {
+                return false;
+            }
+            if (event.getAction() == KeyEvent.ACTION_DOWN) return true;
+            if (event.getAction() != KeyEvent.ACTION_UP) return false;
+            v.performClick();
+            return true;
+        });
+
+        row.addView(posterBox(record, u(12)), new LinearLayout.LayoutParams(u(56), u(84)));
+
+        LinearLayout info = new LinearLayout(this);
+        info.setOrientation(LinearLayout.VERTICAL);
+        TextView name = shText(displayTitle(record), 27, 700, SH_INK);
+        info.addView(name);
+        TextView meta = shText(recentMeta(record), 21, 400, SH_MUTE);
+        LinearLayout.LayoutParams metaLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        metaLp.topMargin = u(3);
+        info.addView(meta, metaLp);
+        float fraction = watchFraction(record);
+        if (fraction > 0f) {
+            LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(u(250), u(5));
+            barLp.topMargin = u(9);
+            info.addView(shProgress(fraction, u(250), u(5), ShellUi.alpha(SH_INK, 0.14f)), barLp);
+        }
+        LinearLayout.LayoutParams infoLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        infoLp.leftMargin = u(20);
+        row.addView(info, infoLp);
+
+        TextView tag = shText(isSeries(record) ? "Сериал" : "Фильм", 18, 700, 0xFF7FE3FF);
+        Log.i("SidiHome", "recent title=" + displayTitle(record)
+                + " badge=" + tag.getText()
+                + " meta=" + recentMeta(record));
+        tag.setGravity(Gravity.CENTER);
+        tag.setPadding(u(14), 0, u(14), 0);
+        LinearLayout.LayoutParams tagLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, u(36));
+        tagLp.leftMargin = u(12);
+        row.addView(tag, tagLp);
+        final TextView seriesTag = tag;
+        Runnable restyle = () -> {
+            boolean focused = row.isFocused();
+            // Колонка в ScrollView режет всё за краем карточки, поэтому фокус — только заливка.
+            row.setBackground(focused
+                    ? new ShellUi.Surface().radius(u(26)).fill(SH_ON)
+                    : shGlass(u(26)));
+            name.setTextColor(focused ? SH_ON_INK : SH_INK);
+            meta.setTextColor(focused ? SH_ON_SUB : SH_MUTE);
+            if (seriesTag != null) {
+                boolean darkTag = focused == shellDay;
+                seriesTag.setTextColor(darkTag ? 0xFF7FE3FF : 0xFF0A7FA8);
+                seriesTag.setBackground(new ShellUi.Surface().radius(-1f)
+                        .fill(ShellUi.alpha(0x28C8FF, darkTag ? 0.18f : 0.22f)));
+            }
+        };
+        restyle.run();
+        shOnFocus(row, restyle, 1f);
+
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, u(108));
+        lp.topMargin = first ? u(16) : u(12 * densityScale());
+        row.setLayoutParams(lp);
+        return row;
+    }
+
+    private String remainingLabel(MovieRecord record) {
+        if (record == null || record.positionSeconds <= 0 || record.durationSeconds <= record.positionSeconds) {
+            return "";
+        }
+        return "Осталось " + formatDuration(Math.max(60L, record.durationSeconds - record.positionSeconds));
+    }
+
+    private String recentMeta(MovieRecord record) {
+        String base;
+        if (isSeries(record)) {
+            StringBuilder out = new StringBuilder();
+            int season = record.shownSeason();
+            int episode = record.shownEpisode();
+            if (season > 0) out.append("С").append(season);
+            if (episode > 0) {
+                if (out.length() > 0) out.append(" · ");
+                out.append("Серия ").append(episode);
+            }
+            if (out.length() > 0) {
+                if (record.year != null && !record.year.trim().isEmpty()) {
+                    base = record.year.trim() + " · " + record.shownSeasonEpisode();
+                } else {
+                    base = out.toString();
+                }
+            } else {
+                base = record.year == null || record.year.trim().isEmpty() ? "Сериал" : "Сериал · " + record.year.trim();
+            }
+        } else {
+            base = record.year == null || record.year.trim().isEmpty() ? "Фильм" : "Фильм · " + record.year.trim();
+        }
+        String left = remainingLabel(record);
+        return left.isEmpty() ? base : base + " · " + left;
+    }
+
+    /** Постер полки 200×300, радиус 24, тень 0 18 40; фокус — 1.06, белое кольцо и розовое свечение. */
+    private View favoritePosterCard(MovieRecord record) {
+        FrameLayout card = new FrameLayout(this);
+        shFocusable(card);
+        card.setClipChildren(false);
+        card.setContentDescription(displayTitle(record));
+        card.setOnClickListener(v -> openRecord(record));
+        card.addView(posterBox(record, u(24)), new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        TextView badge = shBadge(isSeries(record) ? "Сериал" : "Фильм", 34, 16, 600, 0.02f,
+                new ShellUi.Surface().radius(-1f).fill(ShellUi.alpha(0x0C0820, 0.62f)), Color.WHITE);
+        FrameLayout.LayoutParams badgeLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, u(34), Gravity.TOP | Gravity.START);
+        badgeLp.leftMargin = u(12);
+        badgeLp.topMargin = u(12);
+        card.addView(badge, badgeLp);
+        Runnable restyle = () -> {
+            ShellUi.Surface bg = new ShellUi.Surface().radius(u(24)).fill(0xFF1A1240);
+            if (card.isFocused()) {
+                bg.ring(0f, u(5), Color.WHITE).glow(ShellUi.alpha(SH_HOT[0], 0.5f), u(50), u(18));
+            } else {
+                bg.glow(ShellUi.alpha(0x000000, shellDay ? 0.22f : 0.45f), u(40), u(18));
+            }
+            card.setBackground(bg);
+        };
+        restyle.run();
+        shOnFocus(card, restyle, 1.06f);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(u(200), u(300));
+        lp.rightMargin = u(28 * densityScale());
+        card.setLayoutParams(lp);
+        return card;
+    }
+
+    /** Постер с обрезкой по радиусу: пока картинка грузится — фиолетовый градиент и буква. */
+    private FrameLayout posterBox(MovieRecord record, float radius) {
         FrameLayout frame = new FrameLayout(this);
-        frame.setBackground(gradient(Color.rgb(20, 40, 58), Color.rgb(8, 17, 28), 13));
+        frame.setBackground(new ShellUi.Surface().radius(radius).gradient(160f, 0xFF2C2266, 0xFF140F33));
         frame.setClipToOutline(true);
-
-        String initial = record.title == null || record.title.trim().isEmpty()
-                ? "▶" : record.title.trim().substring(0, 1).toUpperCase(Locale.ROOT);
-        TextView placeholder = text(initial, compact ? 42 : 52, Color.rgb(85, 130, 166));
+        String title = displayTitle(record);
+        String initial = title.substring(0, 1).toUpperCase(Locale.ROOT);
+        TextView placeholder = shDisplay(initial, 34, 800, ShellUi.alpha(0xFFFFFF, 0.35f));
         placeholder.setGravity(Gravity.CENTER);
-        placeholder.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        frame.addView(placeholder, new FrameLayout.LayoutParams(width, height));
-
-        ImageView image = new ImageView(this);
-        image.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        image.setBackgroundColor(Color.TRANSPARENT);
-        image.setClipToOutline(true);
-        frame.addView(image, new FrameLayout.LayoutParams(width, height));
+        frame.addView(placeholder, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        ShellUi.FocalImageView image = new ShellUi.FocalImageView(this);
+        image.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        frame.addView(image, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         loadImage(record.posterUrl, record.sourceUrl, image);
         return frame;
     }
 
     private void startSearch() {
+        if (!HOME_SECTION_SEARCH.equals(homeSection)) {
+            homeSection = HOME_SECTION_SEARCH;
+            applyHomeSectionVisibility();
+            rebuildHomeSectionNav();
+        }
         String query = queryInput.getText().toString().trim();
         if (query.isEmpty()) {
             statusText.setText("Введи название или ссылку.");
             queryInput.requestFocus();
             return;
         }
+        searchHistoryClosed = true;
+        searchClosedUntil = SystemClock.elapsedRealtime() + 1500L;
+        activeSearchQuery = query;
+        syncSearchHistory();
+        store.rememberSearch(query);
         dismissKeyboard();
         if (looksLikeKinopoiskUrl(query)) {
             try {
@@ -794,6 +2372,7 @@ public class MainActivity extends Activity {
         } catch (Exception e) {
             encoded = Uri.encode(query);
         }
+        searchBaselineUrl = searchWebView.getUrl() == null ? "" : searchWebView.getUrl();
         searchWebView.loadUrl("https://www.kinopoisk.ru/index.php?kp_query=" + encoded);
         handler.postDelayed(() -> extractSearchResults(generation, 1), 1800);
         handler.postDelayed(() -> extractSearchResults(generation, 2), 3800);
@@ -842,7 +2421,18 @@ public class MainActivity extends Activity {
 
     private void extractSearchResults(int generation, int attempt) {
         if (generation != searchGeneration || searchWebView == null) return;
+        String expected = JSONObject.quote(activeSearchQuery == null ? "" : activeSearchQuery);
+        String baseline = JSONObject.quote(searchBaselineUrl == null ? "" : searchBaselineUrl);
         String js = "(function(){" +
+                "var expected=" + expected + ",baseline=" + baseline + ";" +
+                "function norm(v){return String(v||'').replace(/\\s+/g,' ').trim().toLowerCase();}" +
+                "function param(name){try{var m=String(location.href||'').match(new RegExp('[?&]'+name+'=([^&]*)'));" +
+                "if(!m)return '';return decodeURIComponent(m[1].replace(/\\+/g,' '));}catch(e){return '';}}" +
+                "var href=String(location.href||'');" +
+                "if(!href||!/^https?:/i.test(href))return '[]';" +
+                "var got=param('kp_query')||param('text')||param('query')||param('find');" +
+                "if(got){if(norm(got)!==norm(expected))return '[]';}" +
+                "else if(href===baseline)return '[]';" +
                 "function abs(v){if(!v)return '';v=String(v).replace(/&amp;/g,'&').trim();" +
                 "if(v.indexOf(',')>=0){var ps=v.split(','),best='';for(var z=0;z<ps.length;z++){var q=ps[z].trim().split(/\\s+/)[0];if(q)best=q;}v=best;}else v=v.split(/\\s+/)[0];" +
                 "if(v.indexOf('//')===0)v='https:'+v;if(v.indexOf('/')===0)v=location.origin+v;" +
@@ -911,6 +2501,9 @@ public class MainActivity extends Activity {
     private void renderSearchResults(List<SearchItem> items) {
         resultsList.removeAllViews();
         int max = compact ? Math.min(items.size(), 8) : Math.min(items.size(), 10);
+        int columns = compact ? 1 : 2;
+        LinearLayout line = null;
+        View firstCard = null;
         for (int i = 0; i < max; i++) {
             SearchItem item = items.get(i);
             MovieRecord record = MovieRecord.fromSearch(item.title, item.year, item.type, item.url, item.poster);
@@ -921,67 +2514,133 @@ public class MainActivity extends Activity {
                 record.translation = saved.translation;
                 record.translationManual = saved.translationManual;
                 record.episodeManual = saved.episodeManual;
+                record.playerManual = saved.playerManual;
                 record.season = saved.season;
                 record.episode = saved.episode;
                 record.positionSeconds = saved.positionSeconds;
                 record.durationSeconds = saved.durationSeconds;
+                record.playerIndex = saved.playerIndex;
+                record.playerLabel = saved.playerLabel;
+                record.notesPlayerIndex = saved.notesPlayerIndex;
+                record.notesPlayerLabel = saved.notesPlayerLabel;
+                record.notesPlayerAt = saved.notesPlayerAt;
+                record.notesTranslationAt = saved.notesTranslationAt;
+                record.notesEpisodeAt = saved.notesEpisodeAt;
+                record.autoPlayerIndex = saved.autoPlayerIndex;
+                record.autoPlayerLabel = saved.autoPlayerLabel;
+                record.autoTranslation = saved.autoTranslation;
+                record.autoSeason = saved.autoSeason;
+                record.autoEpisode = saved.autoEpisode;
+                record.autoPlayerAt = saved.autoPlayerAt;
+                record.autoTranslationAt = saved.autoTranslationAt;
+                record.autoEpisodeAt = saved.autoEpisodeAt;
                 if (record.posterUrl.isEmpty()) record.posterUrl = saved.posterUrl;
             }
 
-            LinearLayout row = new LinearLayout(this);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(dp(6), dp(6), dp(10), dp(6));
-            row.setBackground(roundedStroke(PANEL_2, BORDER, 13, 1));
-            row.setFocusable(true);
-            row.setClickable(true);
-            row.setOnClickListener(v -> { dismissKeyboard(); openRecord(store.merge(record)); });
-            row.setOnFocusChangeListener((v, focused) -> {
-                v.animate().scaleX(focused ? 1.012f : 1f).scaleY(focused ? 1.012f : 1f).setDuration(100).start();
-                v.setBackground(roundedStroke(focused ? FOCUS_BG : PANEL_2, focused ? ACCENT : BORDER, 13, focused ? 2 : 1));
-            });
-
-            int thumbW = dp(compact ? 62 : 58);
-            int thumbH = dp(compact ? 88 : 82);
-            row.addView(posterBox(record, thumbW, thumbH), new LinearLayout.LayoutParams(thumbW, thumbH));
-
-            LinearLayout info = new LinearLayout(this);
-            info.setOrientation(LinearLayout.VERTICAL);
-            info.setGravity(Gravity.CENTER_VERTICAL);
-            info.setPadding(dp(compact ? 10 : 14), 0, dp(8), 0);
-            TextView name = text(record.title, compact ? 14 : 16, TEXT);
-            name.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-            name.setMaxLines(compact ? 2 : 1);
-            info.addView(name, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(compact ? 40 : 25)));
-            String meta = ("series".equals(record.type) ? "Сериал" : "Фильм") + (record.year.isEmpty() ? "" : "  ·  " + record.year);
-            if (record.progressLabel() != null && !record.progressLabel().isEmpty()) meta += "  ·  " + record.progressLabel();
-            TextView details = text(meta, compact ? 10 : 11, MUTED);
-            details.setMaxLines(1);
-            info.addView(details, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(22)));
-            if (record.note != null && !record.note.trim().isEmpty()) {
-                TextView note = text("✎  " + record.note, compact ? 10 : 11, Color.rgb(126, 196, 255));
-                note.setMaxLines(1);
-                info.addView(note, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(20)));
+            if (i % columns == 0) {
+                line = new LinearLayout(this);
+                line.setOrientation(LinearLayout.HORIZONTAL);
+                line.setClipChildren(false);
+                LinearLayout.LayoutParams lineLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, u(132));
+                lineLp.topMargin = u(i == 0 ? 20 : 16 * densityScale());
+                resultsList.addView(line, lineLp);
             }
-            row.addView(info, new LinearLayout.LayoutParams(0, thumbH, 1f));
-
-            TextView arrow = text("›", compact ? 28 : 30, Color.rgb(117, 120, 130));
-            arrow.setGravity(Gravity.CENTER);
-            row.addView(arrow, new LinearLayout.LayoutParams(dp(34), dp(42)));
-
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            lp.setMargins(0, 0, 0, dp(6));
-            resultsList.addView(row, lp);
+            LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+            if (i % columns > 0) cardLp.leftMargin = u(24);
+            View card = searchResultCard(record);
+            if (firstCard == null) firstCard = card;
+            line.addView(card, cardLp);
+        }
+        if (line != null && max % columns != 0) {
+            LinearLayout.LayoutParams spacer = new LinearLayout.LayoutParams(0, 1, 1f);
+            spacer.leftMargin = u(24);
+            line.addView(new View(this), spacer);
+        }
+        if (firstCard != null) {
+            View focus = firstCard;
+            focus.post(() -> {
+                if (searchHistoryClosed) focus.requestFocus();
+            });
         }
     }
 
-    private void openRecord(MovieRecord record) {
-        store.touchRecent(record);
-        refreshHome();
+    private View searchResultCard(MovieRecord record) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(u(14), 0, u(24), 0);
+        shFocusable(row);
+        row.setContentDescription(displayTitle(record));
+        row.setOnClickListener(v -> { dismissKeyboard(); openRecord(store.merge(record)); });
+        row.addView(posterBox(record, u(14)), new LinearLayout.LayoutParams(u(68), u(102)));
 
+        LinearLayout info = new LinearLayout(this);
+        info.setOrientation(LinearLayout.VERTICAL);
+        TextView name = shText(displayTitle(record), 27, 700, SH_INK);
+        info.addView(name);
+        String meta = recentMeta(record);
+        String progress = record.progressLabel();
+        if (progress != null && !progress.isEmpty()) meta += " · " + progress;
+        TextView details = shText(meta, 21, 400, SH_MUTE);
+        LinearLayout.LayoutParams detailsLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        detailsLp.topMargin = u(4);
+        info.addView(details, detailsLp);
+        TextView note = null;
+        if (record.note != null && !record.note.trim().isEmpty()) {
+            note = shText(record.note.trim(), 19, 400, SH_MUTE);
+            LinearLayout.LayoutParams noteLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            noteLp.topMargin = u(4);
+            info.addView(note, noteLp);
+        }
+        LinearLayout.LayoutParams infoLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        infoLp.leftMargin = u(20);
+        row.addView(info, infoLp);
+        TextView typeTag = shText(isSeries(record) ? "Сериал" : "Фильм", 18, 700, 0xFF7FE3FF);
+        typeTag.setGravity(Gravity.CENTER);
+        typeTag.setPadding(u(14), 0, u(14), 0);
+        LinearLayout.LayoutParams typeLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, u(36));
+        typeLp.leftMargin = u(12);
+        row.addView(typeTag, typeLp);
+        if (record.favorite) {
+            LinearLayout.LayoutParams heartLp = new LinearLayout.LayoutParams(u(26), u(26));
+            heartLp.leftMargin = u(12);
+            row.addView(shIcon(R.drawable.ic_v2_heart, 0xFFFF4B91), heartLp);
+        }
+        final TextView noteView = note;
+        Runnable restyle = () -> {
+            boolean focused = row.isFocused();
+            row.setBackground(focused
+                    ? new ShellUi.Surface().radius(u(28)).fill(SH_ON).ring(0f, u(6), SH_RING)
+                    : shGlass(u(28)));
+            name.setTextColor(focused ? SH_ON_INK : SH_INK);
+            details.setTextColor(focused ? SH_ON_SUB : SH_MUTE);
+            if (noteView != null) noteView.setTextColor(focused ? SH_ON_SUB : SH_MUTE);
+            boolean darkTag = focused == shellDay;
+            typeTag.setTextColor(darkTag ? 0xFF7FE3FF : 0xFF0A7FA8);
+            typeTag.setBackground(new ShellUi.Surface().radius(-1f)
+                    .fill(ShellUi.alpha(0x28C8FF, darkTag ? 0.18f : 0.22f)));
+        };
+        restyle.run();
+        shOnFocus(row, restyle, 1f);
+        return row;
+    }
+
+    private void openRecord(MovieRecord record) {
+        if (record == null || record.key == null || record.key.isEmpty()) return;
+        // Rebuild of the home here detached the focused row before the remote click finished
+        // and redrew every poster while the player was starting. Order updates on the way back.
+        searchHistoryClosed = true;
+        searchClosedUntil = SystemClock.elapsedRealtime() + 1500L;
+        dismissKeyboard();
+        syncSearchHistory();
+        store.touchRecent(record);
 
         for (BrowserTab tab : tabs) {
-            if (tab.key.equals(record.key)) {
+            if (record.key.equals(tab.key)) {
                 showTab(tab);
                 return;
             }
@@ -1014,6 +2673,7 @@ public class MainActivity extends Activity {
         if (embeddedFullScreen) exitEmbeddedFullScreen();
         if (activeTab != null) {
             capturePlayerState(activeTab);
+            commitLastWatched(activeTab);
             pauseTabWebView(activeTab);
         }
         activeTab = null;
@@ -1023,14 +2683,24 @@ public class MainActivity extends Activity {
         content.addView(searchScroll, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         attachHiddenSearchWebView();
+        refreshHome();
+        applyHomeSectionVisibility();
+        rebuildHomeSectionNav();
         rebuildTabButtons();
         saveTabs();
+        View focus = getCurrentFocus();
+        if (!shellOverlayOpen() && heroFocusTarget != null
+                && (focus == null || isInside(focus, content))) {
+            heroFocusTarget.requestFocus();
+        }
     }
 
     private void showTab(BrowserTab tab) {
+        dismissRecentsPage();
         if (embeddedFullScreen && activeTab != tab) exitEmbeddedFullScreen();
         if (activeTab != null && activeTab != tab) {
             capturePlayerState(activeTab);
+            commitLastWatched(activeTab);
             pauseTabWebView(activeTab);
         }
         activeTab = tab;
@@ -1044,6 +2714,7 @@ public class MainActivity extends Activity {
         saveTabs();
         if (tab.webView != null) {
             resumeTabWebView(tab);
+            handler.post(this::focusPlayerInput);
             handler.postDelayed(() -> refreshPlayerControls(tab, false), 180L);
         }
     }
@@ -1063,6 +2734,7 @@ public class MainActivity extends Activity {
 
     private void closeTab(BrowserTab tab) {
         capturePlayerState(tab);
+        commitLastWatched(tab);
         int index = tabs.indexOf(tab);
         boolean wasActive = activeTab == tab;
         if (index >= 0) tabs.remove(index);
@@ -1078,25 +2750,37 @@ public class MainActivity extends Activity {
 
     private void rebuildTabButtons() {
         if (tabButtons == null) return;
+        View focused = getCurrentFocus();
+        int focusIndex = -1;
+        if (focused != null && isInside(focused, tabButtons)) {
+            for (int i = 0; i < tabButtons.getChildCount(); i++) {
+                if (isInside(focused, tabButtons.getChildAt(i))) focusIndex = i;
+            }
+        }
         tabButtons.removeAllViews();
-        View search = createTabChip("Поиск", activeTab == null, true, null,
-                v -> showSearch(), null);
-        tabButtons.addView(search, tabParams());
-
+        // Единая полоса: Главная + сессии + +.
+        View homeChip = createHomeSectionChip("Главная", HOME_SECTION_SEARCH);
+        tabButtons.addView(homeChip, tabParams());
         for (BrowserTab tab : tabs) {
             MovieRecord record = store.get(tab.key);
             if (record == null) continue;
-            View chip = createTabChip(shortTitle(record.title), activeTab == tab, false, record,
+            View chip = createTabChip(shortTitle(displayTitle(record)), activeTab == tab, record,
                     v -> showTab(tab), v -> closeTab(tab));
             tabButtons.addView(chip, tabParams());
         }
 
-        ImageButton add = imageButton(R.drawable.ic_plus, false);
-        add.setContentDescription("Открыть поиск");
-        add.setOnClickListener(v -> showSearch());
-        LinearLayout.LayoutParams ap = new LinearLayout.LayoutParams(dp(42), dp(40));
-        ap.setMargins(0, 0, dp(8), 0);
-        tabButtons.addView(add, ap);
+        FrameLayout add = shCircleButton(R.drawable.ic_v2_plus, btn(64), btn(26));
+        add.setContentDescription("Новая вкладка / поиск");
+        add.setOnClickListener(v -> {
+            homeSection = HOME_SECTION_SEARCH;
+            showSearch();
+            if (queryInput != null) queryInput.requestFocus();
+        });
+        tabButtons.addView(add, new LinearLayout.LayoutParams(btn(64), btn(64)));
+        updateHeaderChrome();
+        if (focusIndex >= 0) {
+            tabButtons.getChildAt(Math.min(focusIndex, tabButtons.getChildCount() - 1)).requestFocus();
+        }
         if (tabScrollView != null) {
             tabScrollView.post(() -> {
                 updateTabOverflowHints();
@@ -1105,55 +2789,86 @@ public class MainActivity extends Activity {
         }
     }
 
-    private TextView createTabOverflowHint(String glyph, boolean right) {
-        TextView hint = text(glyph, compact ? 24 : 28, TEXT);
-        hint.setGravity(Gravity.CENTER);
-        hint.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        hint.setBackground(roundedStroke(HEADER_BG, BORDER, 14, 1));
-        hint.setFocusable(true);
-        hint.setClickable(true);
+    /** Шапка и на главной, и над плеером лежит на свете оболочки. */
+    private void updateHeaderChrome() {
+        if (appHeader == null) return;
+        appHeader.setBackgroundColor(Color.TRANSPARENT);
+    }
+
+    private View createTabChip(String title, boolean selected, MovieRecord record,
+                               View.OnClickListener click, View.OnClickListener closeClick) {
+        return shTabPill(title, selected, shAvatar(record), true, click, closeClick);
+    }
+
+    private View createTabOverflowHint(int iconRes, boolean right) {
+        FrameLayout hint = shCircleButton(iconRes, btn(56), btn(26));
         hint.setContentDescription(right ? "Показать следующие вкладки" : "Показать предыдущие вкладки");
         hint.setOnClickListener(v -> {
             if (tabScrollView == null) return;
-            int step = Math.max(dp(220), Math.round(tabScrollView.getWidth() * 0.68f));
+            int step = Math.max(u(320), Math.round(tabScrollView.getWidth() * 0.68f));
             tabScrollView.smoothScrollBy(right ? step : -step, 0);
         });
-        hint.setOnFocusChangeListener((v, focused) -> hint.setBackground(roundedStroke(
-                focused ? FOCUS_BG : HEADER_BG, focused ? ACCENT : BORDER, 14, 1)));
         return hint;
     }
 
+    private FrameLayout tabArrowBox(View arrowButton, int size) {
+        FrameLayout box = new FrameLayout(this);
+        box.setClipChildren(false);
+        box.addView(arrowButton, new FrameLayout.LayoutParams(size, size, Gravity.CENTER));
+        return box;
+    }
+
+    /**
+     * Стрелки всегда стоят по краям полосы, вкладки кончаются между ними.
+     * Листать можно только в ту сторону, где вкладки не влезли: другая стрелка тускнеет.
+     */
     private void updateTabOverflowHints() {
-        if (tabScrollView == null) return;
-        boolean canLeft = tabScrollView.canScrollHorizontally(-1);
-        boolean canRight = tabScrollView.canScrollHorizontally(1);
-        if (tabOverflowLeft != null) tabOverflowLeft.setVisibility(canLeft ? View.VISIBLE : View.INVISIBLE);
-        if (tabOverflowRight != null) tabOverflowRight.setVisibility(canRight ? View.VISIBLE : View.INVISIBLE);
+        if (tabScrollView == null || tabButtons == null) return;
+        int viewport = tabScrollView.getWidth();
+        boolean overflow = viewport > 0 && tabButtons.getWidth() > viewport + u(2);
+        styleTabArrow(tabOverflowLeft, overflow && tabScrollView.canScrollHorizontally(-1));
+        styleTabArrow(tabOverflowRight, overflow && tabScrollView.canScrollHorizontally(1));
+    }
+
+    private static void styleTabArrow(View box, boolean enabled) {
+        if (box == null) return;
+        if (box.getVisibility() != View.VISIBLE) box.setVisibility(View.VISIBLE);
+        float alpha = enabled ? 1f : 0.35f;
+        if (box.getAlpha() != alpha) box.setAlpha(alpha);
+        View button = box instanceof ViewGroup && ((ViewGroup) box).getChildCount() > 0
+                ? ((ViewGroup) box).getChildAt(0) : box;
+        if (button.isFocusable() != enabled) button.setFocusable(enabled);
+        button.setClickable(enabled);
     }
 
     private void scrollActiveTabIntoView() {
         if (tabScrollView == null || tabButtons == null || tabButtons.getChildCount() == 0) return;
-        int selectedIndex = 0;
-        if (activeTab != null) {
-            int logical = 1; // child 0 = Поиск
-            for (BrowserTab tab : tabs) {
-                MovieRecord record = store.get(tab.key);
-                if (record == null) continue;
-                if (tab == activeTab) { selectedIndex = logical; break; }
-                logical++;
-            }
+        if (activeTab == null) {
+            tabScrollView.smoothScrollTo(0, 0);
+            tabScrollView.postDelayed(this::updateTabOverflowHints, 220L);
+            return;
+        }
+        // child 0 = Главная; сессии с 1.
+        int selectedIndex = -1;
+        int logical = 0;
+        for (BrowserTab tab : tabs) {
+            MovieRecord record = store.get(tab.key);
+            if (record == null) continue;
+            if (tab == activeTab) { selectedIndex = logical + 1; break; }
+            logical++;
         }
         if (selectedIndex < 0 || selectedIndex >= tabButtons.getChildCount()) return;
         View selected = tabButtons.getChildAt(selectedIndex);
-        int target = Math.max(0, selected.getLeft() - dp(54));
+        int target = Math.max(0, selected.getLeft() - u(64));
         tabScrollView.smoothScrollTo(target, 0);
         tabScrollView.postDelayed(this::updateTabOverflowHints, 220L);
     }
 
     private LinearLayout.LayoutParams tabParams() {
         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(40));
-        p.setMargins(0, 0, dp(8), 0);
+                ViewGroup.LayoutParams.WRAP_CONTENT, btn(64));
+        p.setMargins(0, 0, u(14), 0);
+        p.gravity = Gravity.CENTER_VERTICAL;
         return p;
     }
 
@@ -1161,30 +2876,84 @@ public class MainActivity extends Activity {
         MovieRecord record = store.get(tab.key);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(BG);
+        root.setBackgroundColor(Color.TRANSPARENT);
+        root.setClipChildren(false);
 
+        // Оболочка вокруг WebView: те же стекло и акцент, что у главной. Страницу не трогаем.
         LinearLayout toolbar = new LinearLayout(this);
-        toolbar.setOrientation(LinearLayout.HORIZONTAL);
+        toolbar.setOrientation(phonePlayerSurface() ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
         toolbar.setGravity(Gravity.CENTER_VERTICAL);
-        toolbar.setPadding(dp(compact ? 10 : 20), dp(5), dp(compact ? 10 : 20), dp(5));
-        toolbar.setBackground(gradient(Color.rgb(9, 21, 34), Color.rgb(5, 12, 21), 0));
+        toolbar.setClipChildren(false);
+        toolbar.setPadding(shellSide(), phonePlayerSurface() ? u(8) : u(18),
+                shellSide(), phonePlayerSurface() ? u(8) : u(12));
+        toolbar.setBackgroundColor(Color.TRANSPARENT);
         tab.toolbar = toolbar;
+        LinearLayout toolbarMain = toolbar;
+        LinearLayout toolbarActions = toolbar;
+        if (phonePlayerSurface()) {
+            toolbarMain = new LinearLayout(this);
+            toolbarMain.setOrientation(LinearLayout.HORIZONTAL);
+            toolbarMain.setGravity(Gravity.CENTER_VERTICAL);
+            toolbarMain.setClipChildren(false);
+            toolbar.addView(toolbarMain, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            toolbarActions = new LinearLayout(this);
+            toolbarActions.setOrientation(LinearLayout.HORIZONTAL);
+            toolbarActions.setGravity(Gravity.CENTER_VERTICAL);
+            toolbarActions.setClipChildren(false);
+            LinearLayout.LayoutParams actionsLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            actionsLp.topMargin = u(6);
+            toolbar.addView(toolbarActions, actionsLp);
+        }
 
-        ImageButton home = imageButton(R.drawable.ic_home, false);
-        home.setContentDescription("На главную");
-        home.setOnClickListener(v -> showSearch());
-        toolbar.addView(home, new LinearLayout.LayoutParams(dp(42), dp(42)));
+        ImageButton back = chromeIconButton(R.drawable.ic_v2_arrow_left);
+        back.setContentDescription("Назад на главную");
+        back.setOnClickListener(v -> {
+            if (homeSection == null || homeSection.isEmpty()) homeSection = HOME_SECTION_SEARCH;
+            showSearch();
+        });
+        toolbarMain.addView(back, chromeIconParams(0));
 
-        TextView title = text(record == null ? "Видео" : record.title, compact ? 15 : 17, TEXT);
-        title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        title.setMaxLines(1);
-        title.setPadding(dp(12), 0, dp(12), 0);
+        LinearLayout titleCol = new LinearLayout(this);
+        titleCol.setOrientation(LinearLayout.VERTICAL);
+        titleCol.setPadding(phonePlayerSurface() ? u(10) : u(18), 0,
+                phonePlayerSurface() ? u(8) : u(18), 0);
+        TextView title = shDisplay(record == null ? "Видео" : displayTitle(record),
+                phonePlayerSurface() ? 24 : 34, 700, SH_INK);
+        title.setLetterSpacing(-0.02f);
+        if (!phonePlayerSurface()) title.setMaxWidth(u(560));
         tab.toolbarTitle = title;
-        toolbar.addView(title, new LinearLayout.LayoutParams(0, dp(44), 1f));
+        titleCol.addView(title);
+        TextView meta = shText(playerMetaLine(record), phonePlayerSurface() ? 16 : 20, 400, SH_MUTE);
+        if (!phonePlayerSurface()) meta.setMaxWidth(u(560));
+        LinearLayout.LayoutParams metaLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        metaLp.topMargin = u(2);
+        tab.toolbarMeta = meta;
+        titleCol.addView(meta, metaLp);
+        toolbarMain.addView(titleCol, new LinearLayout.LayoutParams(
+                phonePlayerSurface() ? 0 : ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                phonePlayerSurface() ? 1f : 0f));
 
+        TextView choice = shText(record == null ? "" : record.lastChoiceLine(),
+                phonePlayerSurface() ? 16 : 20, 400, SH_MUTE);
+        choice.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        choice.setPadding(phonePlayerSurface() ? u(8) : u(18), 0,
+                phonePlayerSurface() ? u(8) : u(18), 0);
+        choice.setContentDescription(record == null ? "" : record.lastChoiceLine());
+        tab.toolbarChoice = choice;
+        LinearLayout.LayoutParams choiceLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        choiceLp.gravity = Gravity.CENTER_VERTICAL;
+        (phonePlayerSurface() ? toolbarActions : toolbar).addView(choice, choiceLp);
+
+        // Скрытая группа озвучка/сезон/серия — функционал без «фейковых» play/seek.
         LinearLayout playerControls = new LinearLayout(this);
         playerControls.setOrientation(LinearLayout.HORIZONTAL);
         playerControls.setGravity(Gravity.CENTER_VERTICAL);
+        playerControls.setClipChildren(false);
         playerControls.setVisibility(View.GONE);
         tab.controlsGroup = playerControls;
 
@@ -1194,17 +2963,17 @@ public class MainActivity extends Activity {
                 PlayerControlsBridge.KIND_TRANSLATION));
         tab.translationControl = translationControl;
         playerControls.addView(translationControl, new LinearLayout.LayoutParams(
-                dp(compact ? 122 : 180), dp(42)));
+                ViewGroup.LayoutParams.WRAP_CONTENT, btn(56)));
 
-        Button seasonControl = playerControlButton("Сезон");
-        seasonControl.setContentDescription("Выбрать сезон");
-        seasonControl.setOnClickListener(v -> showPlayerControlDialog(tab,
-                PlayerControlsBridge.KIND_SEASON));
+        Button seasonControl = playerControlButton("Плеер №");
+        seasonControl.setContentDescription("Выбрать плеер");
+        seasonControl.setVisibility(View.GONE);
+        seasonControl.setOnClickListener(v -> {
+            Object kind = v.getTag();
+            showPlayerControlDialog(tab, kind instanceof String
+                    ? (String) kind : PlayerControlsBridge.KIND_SEASON);
+        });
         tab.seasonControl = seasonControl;
-        LinearLayout.LayoutParams seasonControlParams = new LinearLayout.LayoutParams(
-                dp(compact ? 88 : 112), dp(42));
-        seasonControlParams.setMargins(dp(7), 0, 0, 0);
-        playerControls.addView(seasonControl, seasonControlParams);
 
         Button episodeControl = playerControlButton("Серия");
         episodeControl.setContentDescription("Выбрать серию");
@@ -1212,50 +2981,19 @@ public class MainActivity extends Activity {
                 PlayerControlsBridge.KIND_EPISODE));
         tab.episodeControl = episodeControl;
         LinearLayout.LayoutParams episodeControlParams = new LinearLayout.LayoutParams(
-                dp(compact ? 88 : 112), dp(42));
-        episodeControlParams.setMargins(dp(7), 0, 0, 0);
+                ViewGroup.LayoutParams.WRAP_CONTENT, btn(56));
+        episodeControlParams.setMargins(u(12), 0, 0, 0);
         playerControls.addView(episodeControl, episodeControlParams);
 
-        LinearLayout.LayoutParams controlsParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(42));
-        controlsParams.setMargins(0, 0, dp(8), 0);
-        toolbar.addView(playerControls, controlsParams);
+        LinearLayout.LayoutParams seasonControlParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, btn(56));
+        seasonControlParams.setMargins(u(12), 0, 0, 0);
+        toolbarMain.addView(seasonControl, seasonControlParams);
 
-        Button adPicker = smallButton("Убрать рекламу");
-        adPicker.setTextSize(12);
-        adPicker.setSingleLine(true);
-        adPicker.setContentDescription("Режим ручного удаления рекламы");
-        adPicker.setOnClickListener(v -> {
-            if (adRemovalMode) stopAdRemovalMode(tab, true);
-            else startAdRemovalMode(tab);
-        });
-        tab.adPickerButton = adPicker;
-        LinearLayout.LayoutParams adPickerParams = new LinearLayout.LayoutParams(dp(compact ? 112 : 136), dp(42));
-        adPickerParams.setMargins(0, 0, dp(7), 0);
-        toolbar.addView(adPicker, adPickerParams);
-
-        Button markVideoAd = smallButton("Это видеореклама");
-        markVideoAd.setTextSize(11);
-        markVideoAd.setSingleLine(true);
-        markVideoAd.setContentDescription("Пометить текущую видеорекламу для диагностики");
-        markVideoAd.setOnClickListener(v -> markCurrentVideoAdvertisement(tab));
-        tab.markVideoAdButton = markVideoAd;
-        LinearLayout.LayoutParams markVideoAdParams = new LinearLayout.LayoutParams(dp(compact ? 124 : 154), dp(42));
-        markVideoAdParams.setMargins(0, 0, dp(7), 0);
-        toolbar.addView(markVideoAd, markVideoAdParams);
-
-        Button undoAd = smallButton("↶");
-        undoAd.setTextSize(18);
-        undoAd.setContentDescription("Отменить последнее удаление рекламы");
-        undoAd.setOnClickListener(v -> undoManualAdRemoval());
-        tab.undoAdButton = undoAd;
-        LinearLayout.LayoutParams undoAdParams = new LinearLayout.LayoutParams(dp(44), dp(42));
-        undoAdParams.setMargins(0, 0, dp(7), 0);
-        toolbar.addView(undoAd, undoAdParams);
-
-        Button fav = actionButton("",
-                record != null && record.favorite ? R.drawable.ic_star_filled : R.drawable.ic_star_outline);
-        fav.setContentDescription("Добавить в избранное");
+        ImageButton fav = chromeIconButton(R.drawable.ic_v2_heart);
+        setShellChromeTint(fav, record != null && record.favorite ? SH_HOT[0] : SH_INK);
+        fav.setContentDescription(record != null && record.favorite
+                ? "Убрать из «Хочу посмотреть»" : "Хочу посмотреть");
         fav.setOnClickListener(v -> {
             MovieRecord current = store.get(tab.key);
             if (current == null) return;
@@ -1265,19 +3003,24 @@ public class MainActivity extends Activity {
             refreshPlayerToolbars();
         });
         tab.favoriteButton = fav;
-        toolbar.addView(fav, new LinearLayout.LayoutParams(dp(46), dp(42)));
+        toolbarActions.addView(fav, chromeIconParams(phonePlayerSurface() ? u(6) : u(12)));
 
-        Button note = actionButton("", R.drawable.ic_note);
+        ImageButton note = chromeIconButton(R.drawable.ic_note);
         note.setContentDescription("Заметка");
         note.setOnClickListener(v -> {
             MovieRecord current = store.get(tab.key);
             if (current != null) showEditDialog(current);
         });
-        LinearLayout.LayoutParams np = new LinearLayout.LayoutParams(dp(46), dp(42));
-        np.setMargins(dp(7), 0, 0, 0);
-        toolbar.addView(note, np);
+        toolbarActions.addView(note, chromeIconParams(phonePlayerSurface() ? u(6) : u(12)));
 
-        Button reload = actionButton("", R.drawable.ic_refresh);
+        ImageButton sleepTimerBtn = chromeIconButton(R.drawable.ic_timer);
+        sleepTimerBtn.setContentDescription("Таймер сна");
+        sleepTimerBtn.setOnClickListener(v -> openSleepTimerInSettings());
+        setShellChromeTint(sleepTimerBtn, sleepTimerEndsAt > 0L ? SH_HOT[0] : SH_INK);
+        tab.sleepTimerButton = sleepTimerBtn;
+        toolbarActions.addView(sleepTimerBtn, chromeIconParams(phonePlayerSurface() ? u(6) : u(12)));
+
+        ImageButton reload = chromeIconButton(R.drawable.ic_v2_restart);
         reload.setContentDescription("Обновить плеер");
         reload.setOnClickListener(v -> {
             if (tab.webView != null) {
@@ -1289,15 +3032,41 @@ public class MainActivity extends Activity {
                 tab.webView.reload();
             }
         });
-        LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(dp(46), dp(42));
-        rp.setMargins(dp(7), 0, 0, 0);
-        toolbar.addView(reload, rp);
+        toolbarActions.addView(reload, chromeIconParams(phonePlayerSurface() ? u(6) : u(12)));
+
+        Button adPicker = shellHotButton(adRemovalMode ? "Режим…"
+                : (phonePortraitUi() ? "Реклама" : "Убрать рекламу"));
+        adPicker.setContentDescription("Убрать рекламу: удалить / неотключаемый / отменить");
+        adPicker.setOnClickListener(v -> showAdRemovalMenu(tab));
+        tab.adPickerButton = adPicker;
+        LinearLayout.LayoutParams adPickerParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, phonePlayerSurface() ? btn(48) : btn(64));
+        adPickerParams.setMargins(phonePlayerSurface() ? u(8) : u(14), 0, 0, 0);
+        toolbarActions.addView(adPicker, adPickerParams);
+
+        // markVideoAd / undo — только внутри меню «Убрать рекламу», не в chrome.
+        tab.markVideoAdButton = null;
+        tab.undoAdButton = null;
+
         root.addView(toolbar, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(54)));
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // Вторая тонкая полоса: озвучка/сезон/серия (не поверх Kinobox).
+        LinearLayout.LayoutParams controlsParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        playerControls.setPadding(shellSide(), 0, shellSide(), u(12));
+        playerControls.setBackgroundColor(Color.TRANSPARENT);
+        root.addView(playerControls, controlsParams);
 
         FrameLayout playerFrame = new FrameLayout(this);
         playerFrame.setBackgroundColor(Color.BLACK);
-        WebView web = createPlayerWebView(tab);
+        playerFrame.setFocusable(false);
+        playerFrame.setFocusableInTouchMode(false);
+        boolean reuseWeb = tab.webView != null;
+        WebView web = reuseWeb ? tab.webView : createPlayerWebView(tab);
+        if (web.getParent() instanceof ViewGroup) {
+            ((ViewGroup) web.getParent()).removeView(web);
+        }
         tab.webView = web;
         playerFrame.addView(web, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -1327,13 +3096,22 @@ public class MainActivity extends Activity {
         // Start navigation only after WebView + shield + spinner are fully attached.
         // Previously loadUrl() ran inside createPlayerWebView(), so fast callbacks could
         // arrive before loading UI existed and leave the shield stuck forever.
-        if (record != null) {
+        if (!reuseWeb && record != null) {
             final String initialUrl = playerUrlFor(record);
             web.post(() -> {
                 if (tab.webView == web && initialUrl != null && !initialUrl.isEmpty()) {
                     web.loadUrl(initialUrl);
                 }
             });
+        }
+        refreshPlayerToolbar(tab);
+        if (reuseWeb) {
+            if (tab.playerReady) {
+                hidePlayerShield(tab);
+                if (tab.loadingIndicator != null) tab.loadingIndicator.setVisibility(View.GONE);
+            } else {
+                showPlayerShield(tab, "Загружаем плеер…");
+            }
         }
         return root;
     }
@@ -1365,6 +3143,7 @@ public class MainActivity extends Activity {
         web.addJavascriptInterface(new AdPickerBridge(tab, web), "SidiAdPicker");
         web.addJavascriptInterface(new PlayerChoiceBridge(tab, web), "SidiPlayerChoice");
         installAdPickerFrameSupport(web);
+        installPlayerRemoteKeys(web);
         final boolean legacyPlayer = isLegacyWebView();
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, true);
@@ -1434,6 +3213,7 @@ public class MainActivity extends Activity {
                 tab.playerIframeSeen = false;
                 tab.playerLoadGeneration++;
                 tab.playerChoiceRestoredGeneration = -1;
+                tab.playerChoiceRestoreInFlightGeneration = -1;
                 // Refresh / next play: keep suppress if this tab already played or user marked video ads.
                 if (tab.adsSuppressSticky || adBlocker.hasLearnedVideoAdMarks()) {
                     adBlocker.markPrimaryPlaybackSeen();
@@ -1638,18 +3418,21 @@ public class MainActivity extends Activity {
                     if (message.contains("video_init_error") || message.contains("Failed to fetch dynamically imported module")) {
                         Log.e("SidiPlayer", "PLAYER_INIT_ERROR console=" + message);
                     }
+                    if (message.contains("[Sidi] allplay-choice")) {
+                        Log.i("SidiPlayhead", message);
+                    }
                     String marker = "[Kinobox] Switch to player:";
                     int markerAt = message.indexOf(marker);
                     if (markerAt >= 0) {
                         String provider = message.substring(markerAt + marker.length()).trim();
                         Log.i("SidiPlayerChoice", "PLAYER_PROVIDER_SWITCH provider=" + provider);
-                        if (!provider.isEmpty() && SystemClock.elapsedRealtime() - tab.lastManualPlayerChoiceAt < 4000L) {
+                        if (!provider.isEmpty()) {
                             MovieRecord record = store.get(tab.key);
-                            if (record != null) {
-                                record.playerLabel = provider;
+                            if (record != null && applyAutoPlayer(record, record.autoPlayerIndex, provider, "")) {
                                 store.update(record);
+                                refreshPlayerToolbar(tab);
                                 Log.i("SidiPlayerChoice", "PLAYER_PROVIDER_SAVED key=" + tab.key
-                                        + " index=" + record.playerIndex + " provider=" + provider);
+                                        + " index=" + record.autoPlayerIndex + " provider=" + provider);
                             }
                         }
                     }
@@ -1765,6 +3548,8 @@ public class MainActivity extends Activity {
             if (first) {
                 Log.i("SidiPlayer", "PLAYER_READY source=" + source + " detail=" + tab.playerReadyUrl);
             }
+            focusPlayerInput();
+            focusPlayerFrame(web);
             autoHideKnownAdPopups(web, first ? "player-ready" : "player-ready-again");
             handler.postDelayed(() -> {
                 if (tab.webView == web) autoHideKnownAdPopups(web, "player-ready-delayed");
@@ -1781,6 +3566,8 @@ public class MainActivity extends Activity {
         tab.playerReady = true;
         hidePlayerShield(tab);
         hidePlayerLoading(tab);
+        focusPlayerInput();
+        focusPlayerFrame(web);
         Log.w("SidiPlayer", "player readiness deadline reached; revealing WebView url=" + url);
     }
 
@@ -1801,7 +3588,7 @@ public class MainActivity extends Activity {
                 "var target='.kinobox__menuBody:has(.kinobox__menuItem)';" +
                 "function first(root,all){var b=all.call(root,'.kinobox__menuBody');" +
                 "for(var i=0;i<b.length;i++){try{if(b[i].querySelector('.kinobox__menuItem'))return b[i];}catch(x){}}return null;}" +
-                "D.querySelector=function(s){if(s===target)return first(this,dqsa);return dqs.call(this,s);};" +
+                "D.querySelector=function(s){if(s===target){var found=first(this,dqsa);if(found)return found;var dead=document.createElement('div');dead.querySelector=function(){return null;};return dead;}return dqs.call(this,s);};" +
                 "if(E&&eqs&&eqsa)E.querySelector=function(s){if(s===target)return first(this,eqsa);return eqs.call(this,s);};" +
                 "window.__sidiHasCompat=true;return 'installed';" +
                 "}catch(e){return 'error:'+String(e&&e.message||e);}})();";
@@ -1864,12 +3651,16 @@ public class MainActivity extends Activity {
             // страницы фильма, а не рекламный уход. Не привязываемся к конкретному TLD.
             String currentId = extractNumericId(currentUrl);
             String nextId = extractNumericId(nextUrl);
+            if (nextId.isEmpty()) nextId = watchQueryId(next);
             if (!currentId.isEmpty() && currentId.equals(nextId)) {
                 String currentPath = current.getPath() == null ? "" : current.getPath();
                 String nextPath = next.getPath() == null ? "" : next.getPath();
                 boolean currentMoviePath = currentPath.matches("/(film|series)/\\d+/?");
                 boolean nextMoviePath = nextPath.matches("/(film|series)/\\d+/?");
                 if (currentMoviePath && nextMoviePath) return true;
+                // 14.10: Flicksbar now 302s /film|series/<id>/ to /watch?id=<id>.
+                boolean nextWatchPath = "/watch".equals(nextPath) || "/watch/".equals(nextPath);
+                if (nextWatchPath) return true;
             }
 
             String lower = nextUrl == null ? "" : nextUrl.toLowerCase(Locale.US);
@@ -2081,12 +3872,44 @@ public class MainActivity extends Activity {
         if (tab != null && tab.interactionShield != null) {
             tab.interactionShield.setVisibility(View.GONE);
         }
+        if (tab != null && tab.webView != null) {
+            focusPlayerInput();
+            focusPlayerFrame(tab.webView);
+        }
     }
 
     private void installAdPickerFrameSupport(WebView web) {
         if (web == null) return;
         final String js = "(function(){try{" +
                 "if(window.__sidiFramePicker1317)return;window.__sidiFramePicker1317=true;" +
+                "if(/stravers\\.live/.test(String(location.hostname||''))&&!window.__sidiShowLoadingShim){window.__sidiShowLoadingShim=1;if(typeof window.showLoading!=='function')window.showLoading=function(){};if(typeof window.hideLoading!=='function')window.hideLoading=function(){};}" +
+                "if(/stravers\\.live/.test(String(location.hostname||''))&&!window.__sidiShortAdTimer){window.__sidiShortAdTimer=1;try{var __st=window.setTimeout;window.setTimeout=function(fn,ms){if(typeof ms==='number'&&ms>=25000&&ms<=120000){try{console.log('[Sidi] shorten-ad-timeout '+ms);}catch(z){}ms=200;}return __st.apply(this,arguments);};}catch(z){}}" +
+                "if(/stravers\\.live|obrut\\.show/.test(String(location.hostname||''))&&!window.__sidiKeepPlay){window.__sidiKeepPlay=1;var __sp=HTMLVideoElement.prototype,__op=__sp.pause,__oy=__sp.play;__sp.play=function(){this.__sidiPlayAt=Date.now();return __oy.apply(this,arguments);};__sp.pause=function(){var age=Date.now()-(this.__sidiPlayAt||0),d=this.duration;if(this.classList&&this.classList.contains('allplay__video')&&age>0&&age<5000&&(this.currentTime||0)<2&&(!isFinite(d)||d>200))return;return __op.apply(this,arguments);};}" +
+                "if(/stravers\\.live|shortener2\\.link|nextembed\\.ws/.test(String(location.hostname||''))&&!window.__sidiSkipAdWait){window.__sidiSkipAdWait=1;var __n=0,__tick=setInterval(function(){__n++;try{var body=document.body?String(document.body.innerText||''):'';if(/Продолжить просмотр/.test(body)){var btns=document.querySelectorAll('button,div,span,a');for(var i=0;i<btns.length;i++){var t=String(btns[i].innerText||'').replace(/\\s+/g,' ').trim();if(t==='Продолжить просмотр'){try{console.log('[Sidi] skip-ad continue');}catch(z){}btns[i].click();clearInterval(__tick);break;}}}}catch(e){}if(__n>240)clearInterval(__tick);},250);}" +
+                "if(/stravers\\.live|shortener2\\.link|nextembed\\.ws/.test(String(location.hostname||''))&&!window.__sidiKickPlay){window.__sidiKickPlay=1;var __k=0,__kt=setInterval(function(){__k++;try{var v=document.querySelector('video.allplay__video,video');if(!v)return;var d=v.duration;if(v.paused&&v.readyState>=2&&isFinite(d)&&d>30&&(v.currentTime||0)<1){var b=document.querySelector('[data-allplay=\"play\"],button[aria-label*=\"Play\" i],button[aria-label*=\"Воспр\" i],.vds-play-button');try{console.log('[Sidi] kick-play');}catch(z){}if(b)b.click();else v.play();clearInterval(__kt);}}catch(e){}if(__k>20)clearInterval(__kt);},700);}" +
+                "if(!window.__sidiAllVid){window.__sidiAllVid=1;setInterval(function(){var host=String(location.hostname||'');if(!/moviead55|aj2635|beebounder/i.test(host))return;try{document.querySelectorAll('video').forEach(function(v){try{v.pause();v.muted=true;}catch(e){}});}catch(e){}try{document.documentElement.style.setProperty('display','none','important');}catch(e){}},2000);}" +
+                "if(!window.__sidiStopMenuRaf){window.__sidiStopMenuRaf=1;var __mh=String(location.hostname||'');if(!/stravers\\.live|obrut\\.show|shortener2\\.link|nextembed\\.ws/.test(__mh)){var __raf=window.requestAnimationFrame.bind(window);window.requestAnimationFrame=function(cb){try{var s=Function.prototype.toString.call(cb);if(s&&s.indexOf('kinobox__menuBody')>=0)return 0;}catch(e){}return __raf(cb);};}}" +
+                /* 13.29: Stravers iframe only. Hide the ad layer, never the movie video or controls. */
+                "function straversFrame(){try{var h=String(location.hostname||'').toLowerCase();return h==='stravers.live'||h.endsWith('.stravers.live');}catch(x){return false;}}" +
+                "function hideStraversAds(){if(!straversFrame())return 0;var n=0;" +
+                "function hasMovie(e){try{return !!(e&&e.querySelector&&e.querySelector('video.allplay__video'));}catch(x){return false;}}" +
+                "function hide(e){if(!e||hasMovie(e)||e.getAttribute('data-sidi-stravers-ad'))return;var t=String(e.tagName||'').toLowerCase();if(t==='video'||t==='audio')return;var cls='';try{cls=typeof e.className==='string'?e.className:String(e.className&&e.className.baseVal||'');}catch(x){return;}if(cls.indexOf('allplay__video')>=0||cls.indexOf('allplay__control')>=0)return;var adBox=t==='div'&&((e.classList&&e.classList.contains('rmp-ad-container'))||cls.indexOf('allplay__ads--')>=0);if(!adBox)return;try{e.style.setProperty('display','none','important');e.style.setProperty('visibility','hidden','important');e.style.setProperty('pointer-events','none','important');e.setAttribute('data-sidi-stravers-ad','1');if(e.querySelectorAll){var vids=e.querySelectorAll('video');for(var i=0;i<vids.length;i++){var v=vids[i];if(v.classList&&v.classList.contains('allplay__video'))continue;try{v.pause();}catch(z){}}}n++;}catch(x){}}" +
+                "try{document.querySelectorAll('div.rmp-ad-container,div[class*=\"allplay__ads--\"]').forEach(hide);}catch(x){}return n;}" +
+                "if(straversFrame()&&!window.__sidiStraversAd1329){window.__sidiStraversAd1329=true;var runS=function(){try{hideStraversAds();}catch(x){}};runS();if(!window.__sidiStraversAdTick)window.__sidiStraversAdTick=setInterval(runS,2000);}" +
+                "function reportStraversPlayhead(){if(!straversFrame())return;try{var v=document.querySelector('video.allplay__video');if(!v)return;var t=v.currentTime||0,d=v.duration;if(!(t>2)||!isFinite(d)||!(d>60)||t>=d)return;var now=Date.now();if(window.__sidiPhAt&&now-window.__sidiPhAt<3000)return;window.__sidiPhAt=now;if(window.SidiAdPicker&&SidiAdPicker.playhead)SidiAdPicker.playhead(String(Math.floor(t)),String(Math.floor(d)));}catch(x){}}" +
+                "if(straversFrame()&&!window.__sidiStraversPlayhead1401){window.__sidiStraversPlayhead1401=true;setInterval(reportStraversPlayhead,3000);try{document.addEventListener('timeupdate',function(ev){var n=ev&&ev.target;if(n&&n.classList&&n.classList.contains('allplay__video'))reportStraversPlayhead();},true);document.addEventListener('pause',function(ev){var n=ev&&ev.target;if(!(n&&n.classList&&n.classList.contains('allplay__video')))return;window.__sidiPhAt=0;reportStraversPlayhead();},true);}catch(x){}}" +
+                "function allplayHost(){try{var h=String(location.hostname||'').toLowerCase();return /stravers\\.live|shortener2\\.link|nextembed\\.ws|obrut\\.show|videotoday|alloha|allplay/.test(h);}catch(x){return false;}}" +
+                "function cleanChoiceText(t){t=String(t||'').replace(/\\s+/g,' ').trim();if(!t||t.length>80)return '';if(/undefined|\\bnull\\b/i.test(t))return '';if(/^(play|pause|settings|fullscreen|mute|volume|pip|live|auto|hls|none|n\\/a|unknown|озвучка|перевод|сезон|серия|плеер|—|-|–|−|\\d{1,2}:\\d{2}(:\\d{2})?|\\d{3,4}p)$/i.test(t))return '';if(/^озвучка/i.test(t)&&t.indexOf(' ')<0)return '';if(/вернут|предыдущ|меню|закрыть|назад на|воспроизвест|перезагруз|ошибк|\\(space\\)/i.test(t))return '';return t;}" +
+                "function readUrlChoice(){var o={translation:'',season:0,episode:0};try{var p=new URLSearchParams(String(location.search||''));function num(){for(var i=0;i<arguments.length;i++){var v=parseInt(p.get(arguments[i])||'',10);if(isFinite(v)&&v>0&&v<10000)return v;}return 0;}o.season=num('season','s');o.episode=num('episode','e');var path=String(location.pathname||'');if(!o.season){var sm=path.match(/season\\/(\\d+)/i);if(sm)o.season=parseInt(sm[1],10);}if(!o.episode){var em=path.match(/episode\\/(\\d+)/i);if(em)o.episode=parseInt(em[1],10);}var tr=p.get('translation')||p.get('voice')||p.get('audio')||'';if(tr&&!/^\\d+$/.test(tr))o.translation=cleanChoiceText(tr);}catch(x){}return o;}" +
+                "function absorbChoice(o,t,ctx){var raw=String(t||'').replace(/\\s+/g,' ').trim();ctx=String(ctx||'');var sm=raw.match(/(?:сезон|season)\\s*(\\d{1,3})/i);var em=raw.match(/(?:серия|episode|эпизод)\\s*(\\d{1,4})/i);if(sm){o.season=parseInt(sm[1],10);return;}if(em){o.episode=parseInt(em[1],10);return;}t=cleanChoiceText(raw);if(!t)return;if(/озвуч|перевод|translation|voice|dub|audio/i.test(ctx+' '+t)&&t.length<60&&!/^\\d+$/.test(t)&&!/\\d{3,4}p/i.test(t)){o.translation=t;return;}if(/^\\d{1,3}$/.test(t)){var n=parseInt(t,10);if(/сезон|season/i.test(ctx)&&n<80)o.season=n;else if(/сери|episode|эпизод/i.test(ctx)&&n<400)o.episode=n;}}" +
+                "function scanDomChoice(o){try{var bestS={n:0,y:1e9,x:1e9},bestE={n:0,y:1e9,x:1e9},bestTr={t:'',score:0,y:1e9,x:1e9};function better(a,r){return r.top<a.y-6||(Math.abs(r.top-a.y)<6&&r.left<a.x);}var nodes=document.querySelectorAll('button,select,[role=button],[data-allplay],.allplay__control,.allplay__control__value,.allplay__menu__value,span,div');var lim=Math.min(nodes.length,700);for(var i=0;i<lim;i++){var e=nodes[i];var t=String(e.innerText||e.textContent||e.getAttribute('title')||e.getAttribute('aria-label')||e.value||'').replace(/\\s+/g,' ').trim();if(!t||t.length>40)continue;var r=null;try{r=e.getBoundingClientRect();}catch(z){}if(!r||r.width<8||r.height<8||r.bottom<0||r.top>(window.innerHeight||0)||r.left>(window.innerWidth||0))continue;if(r.width>280||r.height>72)continue;var sm=t.match(/^(?:сезон|season)\\s+(\\d{1,3})$/i);var em=t.match(/^(?:серия|episode|эпизод)\\s+(\\d{1,4})$/i);if(sm&&better(bestS,r))bestS={n:parseInt(sm[1],10),y:r.top,x:r.left};else if(em&&better(bestE,r))bestE={n:parseInt(em[1],10),y:r.top,x:r.left};else{var tr=cleanChoiceText(t);if(!tr)continue;var l=tr.toLowerCase(),score=0;if(/tvshows|lostfilm|kubik|newstudio|дубляж|многоголос/.test(l))score=3;else if(/original|оригинал|\\([^)]{3,}\\)/.test(l))score=2;else if(/озвуч|перевод/.test(l))score=1;if(score>bestTr.score||(score===bestTr.score&&score>0&&better(bestTr,r)))bestTr={t:tr,score:score,y:r.top,x:r.left};}}if(bestS.n)o.season=bestS.n;if(bestE.n)o.episode=bestE.n;if(bestTr.score>0)o.translation=bestTr.t;}catch(x){}}" +
+                "function readAllplayChoice(){var o=readUrlChoice();try{document.querySelectorAll('[data-allplay]').forEach(function(e){var k=String(e.getAttribute('data-allplay')||'').toLowerCase();var t=String(e.innerText||e.textContent||'').replace(/\\s+/g,' ').trim();var nm=t.match(/(\\d{1,4})/);var n=nm?parseInt(nm[1],10):0;if(/season/.test(k)&&n>0)o.season=n;else if(/episode/.test(k)&&n>0)o.episode=n;else if(/voice|translat|audio|dub|sound/.test(k)){t=cleanChoiceText(t);if(t)o.translation=t;}});document.querySelectorAll('.allplay__control').forEach(function(e){var ctx=String(e.getAttribute('data-allplay')||'')+' '+(typeof e.className==='string'?e.className:'');absorbChoice(o,e.innerText||e.textContent||e.getAttribute('title')||'',ctx);});var nodes=document.querySelectorAll('[aria-checked=\\\"true\\\"],[aria-selected=\\\"true\\\"],[aria-pressed=\\\"true\\\"],.allplay__control.active,.allplay__control--active,[class*=selected],[class*=current],[data-season],[data-episode]');var lim=Math.min(nodes.length,100);for(var i=0;i<lim;i++){var e=nodes[i];var t=e.innerText||e.textContent||e.getAttribute('title')||e.getAttribute('aria-label')||'';var ctx=((typeof e.className==='string'?e.className:'')+' '+(e.getAttribute('data-allplay')||'')+' '+((e.parentElement&&e.parentElement.innerText)||'')).slice(0,240);absorbChoice(o,t,ctx);var ds=parseInt(e.getAttribute('data-season')||'',10);var de=parseInt(e.getAttribute('data-episode')||'',10);if(isFinite(ds)&&ds>0)o.season=ds;if(isFinite(de)&&de>0)o.episode=de;}document.querySelectorAll('.allplay__menu__value,.allplay__control__title,.allplay__control__value').forEach(function(v){absorbChoice(o,v.innerText||v.textContent||'', (v.parentElement&&v.parentElement.innerText)||'');});scanDomChoice(o);}catch(x){}return o;}" +
+                "function shouldReadChoice(){if(allplayHost())return true;try{if(document.querySelector('video.allplay__video,[data-allplay],.allplay__control'))return true;var t=String((document.body&&document.body.innerText)||'');if(/сезон\\s+\\d/i.test(t)&&/сери[яи]\\s+\\d/i.test(t)&&document.querySelector('video,button,select'))return true;}catch(x){}return false;}" +
+                "function reportAllplayChoice(){try{var host=String(location.hostname||'').toLowerCase();if(/moviead55|aj2635|buzzoola|beebounder|adriver|traffaret/.test(host))return;if(!shouldReadChoice())return;var o=readAllplayChoice();try{var title=String(document.title||'');var tm=title.match(/(\\d+)\\s*(?:сезон|season)[\\s\\S]{0,24}?(\\d+)\\s*(?:сери|episode|эпизод)/i);if(tm){if(!o.season)o.season=parseInt(tm[1],10);if(!o.episode)o.episode=parseInt(tm[2],10);}var se=title.match(/s(\\d{1,2})e(\\d{1,3})/i);if(se){if(!o.season)o.season=parseInt(se[1],10);if(!o.episode)o.episode=parseInt(se[2],10);}}catch(z){}var now=Date.now();var sig=[o.translation||'',o.season||0,o.episode||0].join('|');if(window.__sidiChSig===sig&&window.__sidiChAt&&now-window.__sidiChAt<2500)return;window.__sidiChSig=sig;window.__sidiChAt=now;try{console.log('[Sidi] allplay-choice '+JSON.stringify({host:host,translation:o.translation||'',season:o.season||0,episode:o.episode||0,n:document.querySelectorAll('.allplay__control,[data-allplay],button,select').length,sample:String((document.body&&document.body.innerText)||'').replace(/\\s+/g,' ').slice(0,140)}));}catch(z){}if(window.SidiAdPicker&&SidiAdPicker.choice)SidiAdPicker.choice(String(o.translation||''),String(o.season||0),String(o.episode||0),'live');}catch(x){}}" +
+                "if(!window.__sidiAllplayChoice1407){window.__sidiAllplayChoice1407=true;var bootChoice=function(){try{reportAllplayChoice();}catch(x){}};bootChoice();setInterval(bootChoice,2000);try{document.addEventListener('click',function(){setTimeout(bootChoice,80);},true);}catch(x){}try{document.addEventListener('DOMContentLoaded',bootChoice);}catch(x){}}" +
+                "var __ph=String(location.hostname||'').toLowerCase();" +
+                "if(/stravers\\.live|obrut\\.show|nextembed\\.ws|shortener2\\.link|videotoday\\.site|alloha|kodik|voidboost|videocdn|collaps|hdvb/.test(__ph)){" +
+                "if(!window.__sidiTurboAdTick){window.__sidiTurboAdTick=setInterval(function(){try{if(typeof reportAllplayChoice==='function')reportAllplayChoice();document.querySelectorAll('iframe[src*=\\\"aj2635\\\"],iframe[src*=\\\"moviead55\\\"],.rmp-ad-container,.rmp-ad-overlay,.rmp-vast-container,.rmp-vpaid-container,[class*=\\\"allplay__ads--\\\"]').forEach(function(e){if(!e||e.getAttribute('data-sidi-ad-hidden')||(e.classList&&e.classList.contains('allplay__video')))return;if(e.querySelector&&e.querySelector('video.allplay__video'))return;var tag=String(e.tagName||'').toLowerCase();var src=tag==='iframe'?String(e.src||e.getAttribute('src')||''):'';try{e.setAttribute('data-sidi-ad-hidden','1');e.style.setProperty('display','none','important');e.style.setProperty('visibility','hidden','important');e.style.setProperty('pointer-events','none','important');}catch(z){}if(tag==='iframe'&&/moviead55|aj2635/i.test(src)){try{e.remove();}catch(z){}}if(!e.querySelectorAll)return;var vids=e.querySelectorAll('video');for(var i=0;i<vids.length;i++){var v=vids[i];if(v.classList&&v.classList.contains('allplay__video'))continue;try{v.pause();}catch(z){}}});if(/stravers\\.live|obrut\\.show/.test(location.hostname||'')){document.querySelectorAll('iframe').forEach(function(f){var s=String(f.src||f.getAttribute('src')||'');if(/videotoday|filmskino|moviead55|aj2635|beebounder/i.test(s)){try{f.remove();}catch(err){}}});}}catch(x){}},2000);}return;}" +
                 "function playerUrl(u){u=String(u||'').toLowerCase();return /stravers\\.live|bulkikim|villybizy|alloha|kodik|voidboost|videocdn|collaps|hdvb|nextembed\\.ws|shortener2\\.link|videotoday\\.site|obrut\\.show/.test(u);}" +
                 "function isAdFrameHost(){try{var h=String(location.hostname||'').toLowerCase();if(playerUrl(location.href||''))return false;return /moviead55|buzzoola|traffaret|adriver|video-mech|betweendigital|vqserve|ussp\\.io|showjet|skcrtxr|adlook|bidster|aj2635|prestreamnos|moe\\.video/.test(h);}catch(x){return false;}}" +
                 "function known(e){try{return e&&e.closest?e.closest('#movie_video,#tgWrapper,#TopAdMb,.adDown,.topAdPad,.adlook-pc-wrapper,.adlook-mob-wrapper,.adlk-sticky,.adlk-content,.adlk-player-host,.rmp-vpaid-container,.rmp-ad-container,.rmp-ad-overlay,.rmp-vast-container,[id^=ad-element],[class^=rb-adman-],iframe[src*=\\\"traffaret\\\"],iframe[src*=\\\"adriver\\\"],iframe[src*=\\\"moviead55\\\"],iframe[src*=\\\"buzzoola\\\"],iframe[src*=\\\"video-mech\\\"],iframe[src*=\\\"betweendigital\\\"],iframe[src*=\\\"go/bn\\\"],[class*=\\\"popup\\\"],[class*=\\\"banner\\\"],[class*=\\\"advert\\\"],[class*=\\\"preroll\\\"],[class*=\\\"vpaid\\\"],[class*=\\\"vast\\\"]'):null;}catch(x){return null;}}" +
@@ -2127,6 +3950,121 @@ public class MainActivity extends Activity {
         } catch (Throwable error) {
             Log.w("SidiAdPicker", "cannot install frame picker", error);
         }
+    }
+
+    /**
+     * Remote Play/Pause and seek stay hardware events. Player iframes often ignore
+     * KEYCODE_MEDIA_PLAY_PAUSE, so known player hosts toggle the visible video themselves.
+     */
+    private void installPlayerRemoteKeys(WebView web) {
+        if (web == null) return;
+        final String js = "(function(){try{" +
+                "if(window.__sidiRemoteKeys1412)return;" +
+                "var h=String(location.hostname||'');" +
+                "if(!/(stravers\\.live|obrut\\.show|datavex\\.ws|shortener2\\.link|nextembed\\.ws|alloha|collaps|kodik|voidboost|videocdn|hdvb)/.test(h))return;" +
+                "window.__sidiRemoteKeys1412=1;" +
+                "function vid(){try{return document.querySelector('video.allplay__video,video');}catch(x){return null;}}" +
+                "function toggle(){var v=vid();if(!v)return;try{if(v.paused)v.play();else v.pause();console.log('[Sidi] remote-playpause paused='+(!!v.paused));}catch(x){}}" +
+                "function seek(d){var v=vid();if(!v)return;try{var t=(v.currentTime||0)+d,dur=v.duration;if(isFinite(dur)&&dur>0)t=Math.max(0,Math.min(dur-0.25,t));else t=Math.max(0,t);v.currentTime=t;console.log('[Sidi] remote-seek '+Math.floor(t));}catch(x){}}" +
+                "window.addEventListener('keydown',function(e){" +
+                "var k=String(e.key||''),c=e.keyCode||e.which||0;" +
+                "if(k==='MediaPlayPause'||k==='MediaPlay'||k==='MediaPause'||c===179||c===85||c===126||c===127){e.preventDefault();toggle();}" +
+                "else if(k==='ArrowLeft'||c===37){e.preventDefault();seek(-10);}" +
+                "else if(k==='ArrowRight'||c===39){e.preventDefault();seek(10);}" +
+                "},true);" +
+                "}catch(e){}})();";
+        try {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                WebViewCompat.addDocumentStartJavaScript(web, js, Collections.singleton("*"));
+                Log.i("SidiPlayer", "PLAYER_REMOTE_KEYS_DOCUMENT_START enabled");
+            } else {
+                Log.w("SidiPlayer", "PLAYER_REMOTE_KEYS_DOCUMENT_START unavailable");
+            }
+        } catch (Throwable error) {
+            Log.w("SidiPlayer", "cannot install player remote keys", error);
+        }
+    }
+
+    private void focusPlayerFrame(WebView web) {
+        if (web == null) return;
+        web.evaluateJavascript("(function(){try{var fs=document.querySelectorAll('iframe');for(var i=0;i<fs.length;i++){var f=fs[i],s=String(f.src||f.getAttribute('src')||'');if(!/(stravers\\.live|obrut\\.show|datavex\\.ws|shortener2\\.link|nextembed\\.ws|alloha|collaps|kodik)/.test(s))continue;var r=f.getBoundingClientRect();if(r.width<120||r.height<80)continue;f.focus();return s;}return '';}catch(e){return '';}})();",
+                value -> Log.i("SidiInput", "PLAYER_FRAME_FOCUS " + value));
+    }
+
+    private View playerInputTarget() {
+        if (playerHost != null && playerHost.isFullscreen()) {
+            View custom = playerHost.fullscreenView();
+            if (custom != null) return custom;
+        }
+        if (activeTab != null && activeTab.webView != null && activeTab.root != null
+                && activeTab.root.isShown()) {
+            return activeTab.webView;
+        }
+        return null;
+    }
+
+    private boolean playerSurfaceHasInputFocus() {
+        View target = playerInputTarget();
+        if (target == null) return false;
+        View focus = getCurrentFocus();
+        return focus != null && (focus == target || isInside(focus, target) || target.hasFocus());
+    }
+
+    private boolean playerChromeHasFocus() {
+        View focus = getCurrentFocus();
+        if (focus == null) return false;
+        if (tabButtons != null && isInside(focus, tabButtons)) return true;
+        if (activeTab != null && activeTab.toolbar != null && isInside(focus, activeTab.toolbar)) {
+            return true;
+        }
+        if (activeTab != null && activeTab.controlsGroup != null
+                && isInside(focus, activeTab.controlsGroup)) {
+            return true;
+        }
+        return false;
+    }
+
+    private void focusPlayerInput() {
+        View target = playerInputTarget();
+        if (target == null || playerChromeHasFocus()) return;
+        target.setFocusable(true);
+        target.setFocusableInTouchMode(true);
+        target.requestFocus();
+        Log.i("SidiInput", "PLAYER_INPUT_FOCUS " + inputSnapshot());
+    }
+
+    private boolean isPlayerRemoteKey(int keyCode) {
+        return keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+                || keyCode == KeyEvent.KEYCODE_MEDIA_PLAY
+                || keyCode == KeyEvent.KEYCODE_MEDIA_PAUSE
+                || keyCode == KeyEvent.KEYCODE_MEDIA_REWIND
+                || keyCode == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD
+                || keyCode == KeyEvent.KEYCODE_DPAD_LEFT
+                || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT;
+    }
+
+    private boolean routePlayerRemoteKey(KeyEvent event) {
+        if (event == null || settingsOverlay != null || recentsOverlay != null) return false;
+        if (activeTab == null || activeTab.root == null || !activeTab.root.isShown()) return false;
+        int keyCode = event.getKeyCode();
+        if (!isPlayerRemoteKey(keyCode)) return false;
+        boolean seekKey = keyCode == KeyEvent.KEYCODE_DPAD_LEFT
+                || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT
+                || keyCode == KeyEvent.KEYCODE_MEDIA_REWIND
+                || keyCode == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD;
+        if (seekKey && !embeddedFullScreen && playerChromeHasFocus()) return false;
+        View target = playerInputTarget();
+        if (target == null) return false;
+        if (!playerSurfaceHasInputFocus()) {
+            target.setFocusable(true);
+            target.setFocusableInTouchMode(true);
+            target.requestFocus();
+            if (activeTab.webView != null) focusPlayerFrame(activeTab.webView);
+        } else if (event.getAction() == KeyEvent.ACTION_DOWN && activeTab.webView != null) {
+            focusPlayerFrame(activeTab.webView);
+        }
+        if (playerSurfaceHasInputFocus()) return false;
+        return target.dispatchKeyEvent(event);
     }
 
     private void configureWebSettings(WebView web, boolean searchOnly) {
@@ -2206,17 +4144,77 @@ public class MainActivity extends Activity {
             HEADER_BG = Color.rgb(228, 237, 246);
             FOCUS_BG = Color.rgb(221, 239, 252);
         } else {
-            BG = Color.rgb(3, 8, 14);
-            PANEL = Color.rgb(7, 15, 25);
-            PANEL_2 = Color.rgb(11, 22, 35);
-            BORDER = Color.rgb(43, 59, 78);
-            TEXT = Color.rgb(247, 249, 252);
-            MUTED = Color.rgb(147, 162, 182);
-            ACCENT = Color.rgb(27, 190, 255);
-            ACCENT_DARK = Color.rgb(8, 58, 98);
-            HEADER_BG = Color.rgb(4, 10, 18);
-            FOCUS_BG = Color.rgb(8, 31, 50);
+            // seans-ref SVG tokens 1:1 — #0C0E11 #101216 #20242B #282C34 #969BA6 #F3F4F1 #0088EB
+            BG = Color.rgb(0x0C, 0x0E, 0x11);
+            PANEL = Color.rgb(0x10, 0x12, 0x16);
+            PANEL_2 = Color.rgb(0x20, 0x24, 0x2B);
+            BORDER = Color.rgb(0x28, 0x2C, 0x34);
+            TEXT = Color.rgb(0xF3, 0xF4, 0xF1);
+            MUTED = Color.rgb(0x96, 0x9B, 0xA6);
+            ACCENT = Color.rgb(0x00, 0x88, 0xEB);
+            ACCENT_DARK = Color.rgb(0x00, 0x5F, 0xA8);
+            HEADER_BG = Color.rgb(0x10, 0x12, 0x16);
+            FOCUS_BG = Color.rgb(0x20, 0x24, 0x2B);
         }
+        applyAccentStrengthToPalette();
+    }
+
+    private void applyAccentStrengthToPalette() {
+        int strength = accentStrength;
+        if (strength <= 0) {
+            ACCENT = lightTheme ? Color.rgb(70, 140, 190) : Color.rgb(0x40, 0x90, 0xC8);
+        } else if (strength >= 2) {
+            ACCENT = lightTheme ? Color.rgb(0, 150, 255) : Color.rgb(0x33, 0xA8, 0xFF);
+        }
+    }
+
+    private void loadUiShellPrefs() {
+        android.content.SharedPreferences p = getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE);
+        uiTextScale = clampFloat(p.getFloat(KEY_TEXT_SCALE, 1f), 0.85f, 1.35f);
+        uiButtonScale = clampFloat(p.getFloat(KEY_BUTTON_SCALE, 1f), 0.85f, 1.35f);
+        listDensity = p.getString(KEY_LIST_DENSITY, "normal");
+        if (listDensity == null) listDensity = "normal";
+        reduceMotion = p.getBoolean(KEY_REDUCE_MOTION, false);
+        accentStrength = p.getInt(KEY_ACCENT_STRENGTH, 1);
+        applyAccentStrengthToPalette();
+    }
+
+    private static float clampFloat(float v, float min, float max) {
+        return Math.max(min, Math.min(max, v));
+    }
+
+    private android.content.SharedPreferences uiPrefs() {
+        return getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE);
+    }
+
+    private boolean isHomeFavoritesEnabled() {
+        return uiPrefs().getBoolean(KEY_HOME_FAVORITES, true);
+    }
+
+    private boolean isHomeHistoryEnabled() {
+        return uiPrefs().getBoolean(KEY_HOME_HISTORY, true);
+    }
+
+    private boolean isRememberVoiceEnabled() {
+        return uiPrefs().getBoolean(KEY_REMEMBER_VOICE, true);
+    }
+
+    private int scaledSp(int baseSp) {
+        return Math.max(10, Math.round(baseSp * uiTextScale));
+    }
+
+    private int scaledButtonDp(int baseDp) {
+        return Math.max(28, Math.round(baseDp * uiButtonScale));
+    }
+
+    private int densityGapDp() {
+        if ("dense".equals(listDensity)) return 6;
+        if ("comfortable".equals(listDensity)) return 18;
+        return 12;
+    }
+
+    private long animMs(long normal) {
+        return reduceMotion ? Math.min(40L, normal / 4) : normal;
     }
 
     private String getThemeMode() {
@@ -2507,6 +4505,9 @@ public class MainActivity extends Activity {
         if (web == null) return;
         String js = "(function(){try{" +
                 "var head=document.head||document.getElementsByTagName('head')[0];if(!head)return JSON.stringify({wait:'head'});" +
+                "if(window.__sidiForceRelayout1413){window.__sidiPlayerLayoutOnce=false;window.__sidiForceRelayout1413=false;}" +
+                "if(window.__sidiPlayerLayoutOnce)return JSON.stringify({once:1});" +
+                "window.__sidiLayoutN=(window.__sidiLayoutN||0)+1;" +
                 "var meta=document.querySelector('meta[name=viewport]');if(!meta){meta=document.createElement('meta');meta.name='viewport';meta.setAttribute('content','width=device-width, initial-scale=1, user-scalable=yes');head.appendChild(meta);}" +
                 "var id='__sidi_desktop_player_136';var st=document.getElementById(id);" +
                 "if(!st){st=document.createElement('style');st.id=id;st.textContent='" +
@@ -2523,7 +4524,7 @@ public class MainActivity extends Activity {
                 "try{document.querySelectorAll('iframe[src]').forEach(function(f){var s=(f.src||f.getAttribute('src')||'').toLowerCase();if(playerUrl(s))return;if(adUrl(s))n+=hideAd(f,'ad-iframe');});}catch(x){}" +
                 "try{document.querySelectorAll('[id]').forEach(function(e){var v=e.id||'';if(!/^[A-Za-z]{5}[0-9]{10,22}$/.test(v)||hasMainPlayer(e))return;try{if(e.closest&&e.closest('.kinobox,.kinobox_iframe_container,.kinobox__iframeWrapper'))return;}catch(z){}var c=getComputedStyle(e),z=parseInt(c.zIndex||'0',10)||0;var pos=c.position==='fixed'||c.position==='sticky'||c.position==='absolute';if(!(pos||z>=100))return;var hasBlank=!!e.querySelector('a[target=\"_blank\"]');var hasIframe=!!e.querySelector('iframe');if(pos||hasBlank||hasIframe)n+=hideAd(e,'logged-random-id');});}catch(x){}" +
                 "try{var screen=Math.max(1,innerWidth*innerHeight),nodes=document.querySelectorAll('div,section,aside');for(var i=0;i<nodes.length&&i<2000;i++){var e=nodes[i];if(hasMainPlayer(e)||e.getAttribute('data-sidi-known-ad'))continue;var c=getComputedStyle(e);if(c.position!=='fixed'&&c.position!=='sticky'&&c.position!=='absolute')continue;var r=e.getBoundingClientRect(),a=r.width*r.height;if(r.width<60||r.height<40||a<60*40||a>screen*0.96)continue;var meta=String((e.id||'')+' '+(e.className||'')).toLowerCase();var adish=/ad|advert|banner|promo|popup|overlay|preroll|vast|vpaid|traffaret|adriver|bn_|bn-/.test(meta);var close=!!(e.querySelector&&e.querySelector('[class*=close],[class*=cross],[aria-label*=close],[aria-label*=закры]'));var corner=(r.left<80&&r.bottom>innerHeight*0.55)||(r.right>innerWidth-80&&r.bottom>innerHeight*0.55);if(adish||(close&&(a>screen*0.02||corner))||(corner&&a>screen*0.015&&!!e.querySelector('iframe,img,a[target=\\\"_blank\\\"]')))n+=hideAd(e,adish?'auto-fixed-ad':(corner?'auto-corner-banner':'auto-fixed-close'));}}catch(x){}return n;}" +
-                "var adsHidden=cleanKnownAds();" +
+                "var adsHidden=window.__sidiLayoutN>=3?cleanKnownAds():0;" +
                 "if(adsHidden){try{console.log('SidiAutoAd hidden='+adsHidden);}catch(x){}}" +
                 "if(!window.__sidiKnownPopupGuard136){window.__sidiKnownPopupGuard136=true;document.addEventListener('click',function(ev){try{var a=ev.target&&ev.target.closest?ev.target.closest('a[href]'):null;if(!a)return;var h=a.href||a.getAttribute('href')||'';if((a.target||'').toLowerCase()==='_blank'&&adUrl(h)){ev.preventDefault();ev.stopPropagation();if(ev.stopImmediatePropagation)ev.stopImmediatePropagation();}}catch(x){}},true);}" +
                 "var frame=null;Array.prototype.slice.call(document.querySelectorAll('iframe[src]')).some(function(f){if(playerUrl(f.src||f.getAttribute('src')||'')){frame=f;return true;}return false;});" +
@@ -2534,15 +4535,17 @@ public class MainActivity extends Activity {
                 "var menuItems=document.querySelectorAll('.kinobox__menuItem,.kinobox_menu li,.kbt_list li,.kbt_button li');" +
                 "var menu=document.querySelector('.kinobox__menuBody,.kinobox_menu,.kbt_list,.kbt_button');" +
                 "if(!window.__sidiPlayerChoiceListener1310){window.__sidiPlayerChoiceListener1310=true;document.addEventListener('click',function(ev){try{var item=ev.target&&ev.target.closest?ev.target.closest('.kinobox__menuItem,.kinobox_menu li,.kbt_list li,.kbt_button li'):null;if(!item)return;var items=Array.prototype.slice.call(document.querySelectorAll('.kinobox__menuItem,.kinobox_menu li,.kbt_list li,.kbt_button li'));var idx=items.indexOf(item);if(idx<0)return;var label=String(item.innerText||item.textContent||item.getAttribute('title')||'').replace(/\\s+/g,' ').trim().slice(0,120);SidiPlayerChoice.save(idx,label);}catch(x){}},true);}" +
-                "if(wrap){var viewportW=Math.max(640,Math.min(window.innerWidth,(document.documentElement&&document.documentElement.clientWidth)||window.innerWidth));var menuW=Math.min(220,Math.max(180,Math.round(viewportW*0.22)));var playerW=Math.min(760,Math.max(560,viewportW-menuW-16));" +
+                "function reportKinoboxChoice(){try{var items=Array.prototype.slice.call(document.querySelectorAll('.kinobox__menuItem,.kinobox_menu li,.kbt_list li,.kbt_button li'));var idx=-1,label='';for(var i=0;i<items.length;i++){var e=items[i],cls=String(e.className||'').toLowerCase();if(e.getAttribute('aria-selected')==='true'||/(^|\\s)(active|selected|current)(\\s|$)/.test(cls)){idx=i;label=String(e.innerText||e.textContent||e.getAttribute('title')||'').replace(/\\s+/g,' ').trim().slice(0,120);break;}}var iframe=document.querySelector('iframe[src]'),src=iframe?(iframe.src||iframe.getAttribute('src')||''):'';if(window.SidiPlayerChoice&&SidiPlayerChoice.observe)SidiPlayerChoice.observe(idx,label,src);var season='',episode='',tr='';if(src){try{var u=new URL(src,location.href);season=u.searchParams.get('season')||u.searchParams.get('s')||'';episode=u.searchParams.get('episode')||u.searchParams.get('e')||'';tr=u.searchParams.get('translation')||u.searchParams.get('voice')||'';if(!season){var sm=String(u.pathname||'').match(/season\\/(\\d+)/i);if(sm)season=sm[1];}if(!episode){var em=String(u.pathname||'').match(/episode\\/(\\d+)/i);if(em)episode=em[1];}if(tr&&(/^\\d+$/.test(tr)||/^(undefined|null|none)$/i.test(tr)))tr='';}catch(z){}}if(window.SidiAdPicker&&SidiAdPicker.choice&&(tr||season||episode))SidiAdPicker.choice(tr,season,episode,'src');}catch(x){}}" +
+                "if(!window.__sidiChoiceSrc1407){window.__sidiChoiceSrc1407=true;reportKinoboxChoice();setInterval(reportKinoboxChoice,4000);}" +
+                "if(wrap){var phoneLayout=" + (phonePlayerSurface() ? "true" : "false") + ";var viewportW=phoneLayout?Math.max(1,window.innerWidth):Math.max(640,Math.min(window.innerWidth,(document.documentElement&&document.documentElement.clientWidth)||window.innerWidth));var menuW=Math.min(220,Math.max(180,Math.round(viewportW*0.22)));var playerW=phoneLayout?viewportW:Math.min(760,Math.max(560,viewportW-menuW-16));var playerH=330;if(phoneLayout){var top=Math.max(0,Math.round(wrap.getBoundingClientRect().top));playerH=Math.max(180,Math.floor(window.innerHeight-top-2));}" +
                 "wrap.style.setProperty('width',playerW+'px','important');wrap.style.setProperty('max-width',playerW+'px','important');wrap.style.setProperty('min-width','0','important');" +
-                "wrap.style.setProperty('height','330px','important');wrap.style.setProperty('min-height','330px','important');wrap.style.setProperty('max-height','330px','important');wrap.style.setProperty('padding-top','0','important');wrap.style.setProperty('overflow','hidden','important');" +
-                "if(frame){frame.style.setProperty('width','100%','important');frame.style.setProperty('max-width','100%','important');frame.style.setProperty('height','330px','important');frame.style.setProperty('max-height','330px','important');}" +
-                "if(root){root.style.setProperty('position','relative','important');root.style.setProperty('width',Math.min(viewportW,playerW+menuW+12)+'px','important');root.style.setProperty('max-width','100%','important');root.style.setProperty('min-height','330px','important');root.style.setProperty('overflow','visible','important');}" +
-                "if(menu){var wr=wrap.getBoundingClientRect(),rr=root?root.getBoundingClientRect():{left:0,top:0};var left=Math.round((wr.left-rr.left)+playerW+12),top=Math.round(wr.top-rr.top);menu.style.setProperty('display','block','important');menu.style.setProperty('visibility','visible','important');menu.style.setProperty('opacity','1','important');menu.style.setProperty('position','absolute','important');menu.style.setProperty('left',left+'px','important');menu.style.setProperty('top',top+'px','important');menu.style.setProperty('width',menuW+'px','important');menu.style.setProperty('height','330px','important');menu.style.setProperty('z-index','20','important');menu.style.setProperty('max-height','330px','important');menu.style.setProperty('overflow-y','auto','important');menu.style.setProperty('z-index','20','important');}" +
+                "wrap.style.setProperty('height',playerH+'px','important');wrap.style.setProperty('min-height',playerH+'px','important');wrap.style.setProperty('max-height',playerH+'px','important');wrap.style.setProperty('padding-top','0','important');wrap.style.setProperty('overflow','hidden','important');" +
+                "if(frame){frame.style.setProperty('width','100%','important');frame.style.setProperty('max-width','100%','important');frame.style.setProperty('height',playerH+'px','important');frame.style.setProperty('max-height',playerH+'px','important');}" +
+                "if(root){root.style.setProperty('position','relative','important');root.style.setProperty('width',(phoneLayout?playerW:Math.min(viewportW,playerW+menuW+12))+'px','important');root.style.setProperty('max-width','100%','important');root.style.setProperty('min-height',playerH+'px','important');root.style.setProperty('overflow','visible','important');}" +
+                "if(menu){var wr=wrap.getBoundingClientRect(),rr=root?root.getBoundingClientRect():{left:0,top:0};var left=Math.round((wr.left-rr.left)+playerW+12),top=Math.round(wr.top-rr.top);menu.style.setProperty('display','block','important');menu.style.setProperty('visibility','visible','important');menu.style.setProperty('opacity','1','important');menu.style.setProperty('position','absolute','important');menu.style.setProperty('left',left+'px','important');menu.style.setProperty('top',top+'px','important');menu.style.setProperty('width',menuW+'px','important');menu.style.setProperty('height',playerH+'px','important');menu.style.setProperty('z-index','20','important');menu.style.setProperty('max-height',playerH+'px','important');menu.style.setProperty('overflow-y','auto','important');menu.style.setProperty('z-index','20','important');}" +
                 "}" +
                 "if(wrap&&!window.__sidiPlayerAutoScrolled136){window.__sidiPlayerAutoScrolled136=true;setTimeout(function(){try{var r=wrap.getBoundingClientRect();if(r.top>80||r.bottom>window.innerHeight+20){window.scrollTo({top:Math.max(0,(window.scrollY||0)+r.top-8),behavior:'auto'});}}catch(x){}},180);}" +
-                "if(wrap){setTimeout(function(){try{var r=wrap.getBoundingClientRect();if(r.top<0||r.top>120||r.bottom>window.innerHeight+20||r.bottom<40){window.scrollTo({top:Math.max(0,(window.scrollY||0)+r.top-12),behavior:'auto'});}}catch(x){}},220);}" +
+                "if(window.__sidiLayoutN>=3||(wrap&&menuItems&&menuItems.length&&window.__sidiLayoutN>=2))window.__sidiPlayerLayoutOnce=true;" +
                 "return JSON.stringify({iw:window.innerWidth,ih:window.innerHeight,scrollY:Math.round(window.scrollY||0),dpr:window.devicePixelRatio,frame:frame?(frame.src||'').slice(0,220):'',wrapClass:wrap?(wrap.className||wrap.id||wrap.tagName):'',before:before,frameBefore:frBefore,after:rect(wrap),frameAfter:rect(frame),menuItems:menuItems.length,menu:rect(menu),viewportW:(typeof viewportW==='number'?viewportW:null),playerW:(typeof playerW==='number'?playerW:null),menuW:(typeof menuW==='number'?menuW:null),adsHidden:adsHidden,docH:Math.max(document.body?document.body.scrollHeight:0,document.documentElement?document.documentElement.scrollHeight:0)});" +
                 "}catch(e){return JSON.stringify({error:String(e&&e.message||e)});}})();";
         try {
@@ -2554,10 +4557,12 @@ public class MainActivity extends Activity {
     private void restoreSavedPlayerChoice(BrowserTab tab, WebView web) {
         if (tab == null || web == null || tab.webView != web) return;
         MovieRecord record = store.get(tab.key);
-        if (record == null || record.playerIndex < 0) return;
+        if (record == null) return;
+        final int wantedIndex = record.shownPlayerIndex();
+        final String wantedLabel = record.shownPlayerLabel();
+        if (wantedIndex < 0 && wantedLabel.isEmpty()) return;
         if (tab.playerChoiceRestoredGeneration == tab.playerLoadGeneration) return;
-        final int wantedIndex = record.playerIndex;
-        final String wantedLabel = record.playerLabel == null ? "" : record.playerLabel.trim();
+        if (tab.playerChoiceRestoreInFlightGeneration == tab.playerLoadGeneration) return;
         String js = "(function(){try{" +
                 "var items=Array.prototype.slice.call(document.querySelectorAll('.kinobox__menuItem,.kinobox_menu li,.kbt_list li,.kbt_button li'));" +
                 "if(!items.length)return JSON.stringify({status:'no-menu'});" +
@@ -2568,10 +4573,18 @@ public class MainActivity extends Activity {
                 "var e=items[idx],cls=String(e.className||'').toLowerCase(),selected=e.getAttribute('aria-selected')==='true'||/(^|\\s)(active|selected|current)(\\s|$)/.test(cls);" +
                 "var label=String(e.innerText||e.textContent||e.getAttribute('title')||'').replace(/\\s+/g,' ').trim();" +
                 "if(selected)return JSON.stringify({status:'already',index:idx,label:label,count:items.length});" +
+                "var iframe=document.querySelector('iframe[src]'),src=iframe?(iframe.src||iframe.getAttribute('src')||''):'';" +
+                "var want=norm(wanted+' '+label);" +
+                "if(src){var keep=(/stravers/.test(src)&&(idx===0||/alloha/.test(want)))" +
+                "||(/shortener2/.test(src)&&(idx===1||/veo|shortener/.test(want)))" +
+                "||(/obrut/.test(src)&&(idx===2||/turbo|obrut/.test(want)))" +
+                "||(/nextembed/.test(src)&&(idx===3||/collaps|nextembed/.test(want)));" +
+                "if(keep)return JSON.stringify({status:'keep-current',index:idx,label:label,count:items.length,src:src.slice(0,160)});}" +
                 "e.click();return JSON.stringify({status:'clicked',index:idx,label:label,count:items.length});" +
                 "}catch(e){return JSON.stringify({status:'error',error:String(e&&e.message||e)});}})();";
         try {
             final int generation = tab.playerLoadGeneration;
+            tab.playerChoiceRestoreInFlightGeneration = generation;
             web.evaluateJavascript(js, value -> {
                 if (tab.webView != web || tab.playerLoadGeneration != generation || value == null) return;
                 String decoded = value;
@@ -2584,8 +4597,13 @@ public class MainActivity extends Activity {
                             + " index=" + result.optInt("index", -1)
                             + " label=" + result.optString("label", "")
                             + " count=" + result.optInt("count", 0));
-                    if ("clicked".equals(status) || "already".equals(status)) {
+                    if ("clicked".equals(status) || "already".equals(status)
+                            || "keep-current".equals(status)) {
                         tab.playerChoiceRestoredGeneration = generation;
+                    } else if ("no-menu".equals(status) || "not-found".equals(status)) {
+                        if (tab.playerChoiceRestoreInFlightGeneration == generation) {
+                            tab.playerChoiceRestoreInFlightGeneration = -1;
+                        }
                     }
                 } catch (Throwable ignored) {
                     Log.i("SidiPlayerChoice", "PLAYER_CHOICE_RESTORE raw=" + value);
@@ -2594,6 +4612,21 @@ public class MainActivity extends Activity {
         } catch (Throwable error) {
             Log.w("SidiPlayerChoice", "PLAYER_CHOICE_RESTORE_FAILED", error);
         }
+    }
+
+    private void commitLastWatched(BrowserTab tab) {
+        if (tab == null || store == null) return;
+        MovieRecord record = store.get(tab.key);
+        if (record == null) return;
+        boolean stayedLongEnough = tab.openedAt > 0L
+                && SystemClock.elapsedRealtime() - tab.openedAt >= 20_000L
+                && (tab.playerReady || tab.playbackResourceSeen || tab.playerIframeSeen);
+        if (!tab.sessionPlaybackSeen && !stayedLongEnough) return;
+        record.captureLastWatched();
+        store.update(record);
+        Log.i("SidiPlayerChoice", "LAST_WATCHED_SAVED key=" + record.key
+                + " line=" + record.lastChoiceLine());
+        tab.sessionPlaybackSeen = false;
     }
 
     private void capturePlayerState(BrowserTab tab) {
@@ -2606,17 +4639,19 @@ public class MainActivity extends Activity {
                 MovieRecord record = store.get(tab.key);
                 if (record == null) return;
                 boolean changed = false;
-                int season = o.optInt("season", 0);
-                int episode = o.optInt("episode", 0);
-                String translation = o.optString("translation", "").trim();
                 long position = o.optLong("position", 0);
                 long duration = o.optLong("duration", 0);
-                if (!record.episodeManual && season > 0 && season != record.season) { record.season = season; changed = true; }
-                if (!record.episodeManual && episode > 0 && episode != record.episode) { record.episode = episode; changed = true; }
-                if (!record.translationManual && !translation.isEmpty() && !translation.equals(record.translation)) { record.translation = translation; changed = true; }
-                if (position > 2 && Math.abs(position - record.positionSeconds) >= 5) { record.positionSeconds = position; changed = true; }
-                if (duration > 0 && duration != record.durationSeconds) { record.durationSeconds = duration; changed = true; }
+                if (position > 2 && duration > 60 && duration < 12 * 3600L && position < duration
+                        && Math.abs(position - record.positionSeconds) >= 5) {
+                    record.positionSeconds = position;
+                    changed = true;
+                }
+                if (duration > 60 && duration < 12 * 3600L && duration != record.durationSeconds) {
+                    record.durationSeconds = duration;
+                    changed = true;
+                }
                 if (changed) {
+                    tab.sessionPlaybackSeen = true;
                     store.update(record);
                     refreshPlayerToolbar(tab);
                     if (activeTab == null) refreshHome();
@@ -2624,6 +4659,125 @@ public class MainActivity extends Activity {
             } catch (Exception ignored) {
             }
         });
+    }
+
+    private void savePlayhead(BrowserTab tab, long position, long duration) {
+        if (tab == null || store == null) return;
+        MovieRecord record = store.get(tab.key);
+        if (record == null) return;
+        if (duration <= 60 || duration >= 12 * 3600L || position <= 2 || position >= duration) return;
+        boolean changed = false;
+        if (Math.abs(position - record.positionSeconds) >= 5) {
+            record.positionSeconds = position;
+            changed = true;
+        }
+        if (duration != record.durationSeconds) {
+            record.durationSeconds = duration;
+            changed = true;
+        }
+        if (!changed) return;
+        tab.sessionPlaybackSeen = true;
+        store.update(record);
+        Log.i("SidiPlayhead", "saved key=" + record.key
+                + " position=" + record.positionSeconds
+                + " duration=" + record.durationSeconds);
+        refreshPlayerToolbar(tab);
+        if (activeTab == null) refreshHome();
+    }
+
+    private static long parsePlayhead(String raw) {
+        if (raw == null) return 0L;
+        try {
+            return Math.max(0L, (long) Double.parseDouble(raw.trim()));
+        } catch (NumberFormatException ignored) {
+            return 0L;
+        }
+    }
+
+    private static String playerLabelFromHost(String rawUrl) {
+        String s = rawUrl == null ? "" : rawUrl.toLowerCase(Locale.US);
+        if (s.contains("stravers")) return "Alloha";
+        if (s.contains("shortener") || s.contains("veo")) return "Veoveo";
+        if (s.contains("obrut") || s.contains("turbo")) return "Turbo";
+        if (s.contains("nextembed") || s.contains("collaps")) return "Collaps";
+        return "";
+    }
+
+    private boolean applyAutoPlayer(MovieRecord record, int index, String label, String iframeSrc) {
+        if (record == null) return false;
+        String clean = playerLabelFromHost(iframeSrc);
+        if (clean.isEmpty() && MovieRecord.isKnownPlayer(label)) {
+            clean = MovieRecord.canonicalizePlayer(label);
+        }
+        if (record.autoPlayerLabel == null) record.autoPlayerLabel = "";
+        if (record.playerLabel == null) record.playerLabel = "";
+        boolean changed = false;
+        boolean nameChanged = false;
+        if (index >= 0 && index != record.autoPlayerIndex) {
+            record.autoPlayerIndex = index;
+            changed = true;
+        }
+        if (!clean.isEmpty() && !clean.equals(record.autoPlayerLabel)) {
+            record.autoPlayerLabel = clean;
+            changed = true;
+            nameChanged = true;
+        }
+        if (index >= 0 && index != record.playerIndex) {
+            record.playerIndex = index;
+            changed = true;
+        }
+        if (!clean.isEmpty() && !clean.equals(record.playerLabel)) {
+            record.playerLabel = clean;
+            changed = true;
+            nameChanged = true;
+        }
+        if (nameChanged) record.autoPlayerAt = System.currentTimeMillis();
+        return changed;
+    }
+
+    private boolean applyAutoVoiceEpisode(MovieRecord record, String translation, int season,
+                                          int episode, boolean live) {
+        if (record == null) return false;
+        String clean = translation == null ? "" : translation.replace('\n', ' ').replace('\r', ' ').trim();
+        if (clean.length() > 80) clean = clean.substring(0, 80);
+        if (clean.matches("(?i)^\\d{3,4}p$") || clean.matches("^\\d+$")
+                || MovieRecord.isBlankChoice(clean)) clean = "";
+        boolean changed = false;
+        long now = System.currentTimeMillis();
+        if (live) {
+            if (!clean.isEmpty() && !clean.equals(record.autoTranslation == null ? "" : record.autoTranslation)) {
+                record.autoTranslation = clean;
+                record.autoTranslationAt = now;
+                changed = true;
+            }
+            if (season > 0 && season != record.autoSeason) {
+                record.autoSeason = season;
+                record.autoEpisodeAt = now;
+                changed = true;
+            }
+            if (episode > 0 && episode != record.autoEpisode) {
+                record.autoEpisode = episode;
+                record.autoEpisodeAt = now;
+                changed = true;
+            }
+        } else {
+            if ((record.autoTranslation == null || record.autoTranslation.isEmpty()) && !clean.isEmpty()) {
+                record.autoTranslation = clean;
+                if (record.autoTranslationAt <= 0L) record.autoTranslationAt = now;
+                changed = true;
+            }
+            if (record.autoSeason <= 0 && season > 0) {
+                record.autoSeason = season;
+                if (record.autoEpisodeAt <= 0L) record.autoEpisodeAt = now;
+                changed = true;
+            }
+            if (record.autoEpisode <= 0 && episode > 0) {
+                record.autoEpisode = episode;
+                if (record.autoEpisodeAt <= 0L) record.autoEpisodeAt = now;
+                changed = true;
+            }
+        }
+        return changed;
     }
 
     private void resetPlayerControls(BrowserTab tab) {
@@ -2634,6 +4788,7 @@ public class MainActivity extends Activity {
         tab.controlsSignature = "";
         tab.controlsState = null;
         if (tab.controlsGroup != null) tab.controlsGroup.setVisibility(View.GONE);
+        if (tab.seasonControl != null) tab.seasonControl.setVisibility(View.GONE);
     }
 
     private void refreshPlayerControls(BrowserTab tab, boolean forceInstall) {
@@ -2647,10 +4802,19 @@ public class MainActivity extends Activity {
             if (tab.webView != web) return;
             if (!state.supported) {
                 tab.controlsMissCount++;
-                if (tab.controlsMissCount >= 3 && tab.controlsGroup != null
-                        && tab.controlsGroup.getVisibility() != View.GONE) {
-                    tab.controlsGroup.setVisibility(View.GONE);
-                    refreshPlayerToolbar(tab);
+                if (tab.controlsMissCount >= 3) {
+                    boolean hid = false;
+                    if (tab.controlsGroup != null
+                            && tab.controlsGroup.getVisibility() != View.GONE) {
+                        tab.controlsGroup.setVisibility(View.GONE);
+                        hid = true;
+                    }
+                    if (tab.seasonControl != null
+                            && tab.seasonControl.getVisibility() != View.GONE) {
+                        tab.seasonControl.setVisibility(View.GONE);
+                        hid = true;
+                    }
+                    if (hid) refreshPlayerToolbar(tab);
                 }
                 if (tab.controlsMissCount == 1 || tab.controlsMissCount % 12 == 0) {
                     Log.i("SidiControls", "menu probe unsupported url=" + web.getUrl()
@@ -2681,15 +4845,73 @@ public class MainActivity extends Activity {
 
     private void applyPlayerControlsToToolbar(BrowserTab tab, PlayerControlsBridge.State state) {
         if (tab == null || state == null) return;
-        boolean any = updatePlayerControlButton(tab.translationControl, state.translation,
-                "Озвучка", PlayerControlsBridge.KIND_TRANSLATION);
-        any |= updatePlayerControlButton(tab.seasonControl, state.season,
-                "Сезон", PlayerControlsBridge.KIND_SEASON);
-        any |= updatePlayerControlButton(tab.episodeControl, state.episode,
-                "Серия", PlayerControlsBridge.KIND_EPISODE);
+        PlayerControlsBridge.Menu playerMenu = kinoboxPlayerSourceMenu(state);
+        boolean playerSources = playerMenu != null && playerMenu.available();
+        boolean any = false;
+        if (!isKinoboxPlayerSourceMenu(state.translation)) {
+            any |= updatePlayerControlButton(tab.translationControl, state.translation,
+                    "Озвучка", PlayerControlsBridge.KIND_TRANSLATION);
+        } else if (tab.translationControl != null) {
+            tab.translationControl.setVisibility(View.GONE);
+        }
+        if (playerSources) {
+            updatePlayerSourceButton(tab.seasonControl, playerMenu);
+        } else if (!isKinoboxPlayerSourceMenu(state.season)) {
+            updatePlayerControlButton(tab.seasonControl, state.season,
+                    "Сезон", PlayerControlsBridge.KIND_SEASON);
+            if (tab.seasonControl != null) {
+                tab.seasonControl.setTag(PlayerControlsBridge.KIND_SEASON);
+                tab.seasonControl.setContentDescription("Выбрать сезон");
+            }
+        } else if (tab.seasonControl != null) {
+            tab.seasonControl.setVisibility(View.GONE);
+        }
+        if (!isKinoboxPlayerSourceMenu(state.episode)) {
+            any |= updatePlayerControlButton(tab.episodeControl, state.episode,
+                    "Серия", PlayerControlsBridge.KIND_EPISODE);
+        } else if (tab.episodeControl != null) {
+            tab.episodeControl.setVisibility(View.GONE);
+        }
         if (tab.controlsGroup != null) {
             tab.controlsGroup.setVisibility(any ? View.VISIBLE : View.GONE);
         }
+    }
+
+    private void updatePlayerSourceButton(Button button, PlayerControlsBridge.Menu menu) {
+        if (button == null) return;
+        if (menu == null || !menu.available()) {
+            button.setVisibility(View.GONE);
+            return;
+        }
+        int number = playerSourceNumber(menu);
+        button.setText((number > 0 ? "Плеер №" + number : "Плеер №") + "  ▾");
+        button.setContentDescription("Выбрать плеер");
+        button.setTag(menu.kind);
+        button.setVisibility(View.VISIBLE);
+        button.setEnabled(true);
+    }
+
+    private PlayerControlsBridge.Menu kinoboxPlayerSourceMenu(PlayerControlsBridge.State state) {
+        if (state == null) return null;
+        if (isKinoboxPlayerSourceMenu(state.season)) return state.season;
+        if (isKinoboxPlayerSourceMenu(state.translation)) return state.translation;
+        if (isKinoboxPlayerSourceMenu(state.episode)) return state.episode;
+        return null;
+    }
+
+    private boolean isKinoboxPlayerSourceMenu(PlayerControlsBridge.Menu menu) {
+        if (menu == null || menu.options.isEmpty()) return false;
+        int hits = 0;
+        for (String option : menu.options) {
+            if (option != null && option.trim().matches("\\d+\\s*::.*")) hits++;
+        }
+        return hits > 0 && hits * 2 >= menu.options.size();
+    }
+
+    private int playerSourceNumber(PlayerControlsBridge.Menu menu) {
+        if (menu == null) return 0;
+        if (menu.selectedIndex >= 0) return menu.selectedIndex + 1;
+        return extractFirstPositiveInt(menu.selectedLabel);
     }
 
     private boolean updatePlayerControlButton(Button button, PlayerControlsBridge.Menu menu,
@@ -2722,33 +4944,7 @@ public class MainActivity extends Activity {
     }
 
     private void syncRecordFromPlayerControls(BrowserTab tab, PlayerControlsBridge.State state) {
-        MovieRecord record = store.get(tab.key);
-        if (record == null || state == null || !state.supported) return;
-        boolean changed = false;
-        String translation = cleanSelectedControlLabel(state.translation,
-                PlayerControlsBridge.KIND_TRANSLATION);
-        int season = selectedControlNumber(state.season);
-        int episode = selectedControlNumber(state.episode);
-        if (!translation.isEmpty() && !translation.equals(record.translation)) {
-            record.translation = translation;
-            record.translationManual = false;
-            changed = true;
-        }
-        if (season > 0 && season != record.season) {
-            record.season = season;
-            record.episodeManual = false;
-            changed = true;
-        }
-        if (episode > 0 && episode != record.episode) {
-            record.episode = episode;
-            record.episodeManual = false;
-            changed = true;
-        }
-        if (changed) {
-            store.update(record);
-            refreshPlayerToolbar(tab);
-            if (activeTab == null) refreshHome();
-        }
+        // Озвучка/сезон/серия пишутся из iframe Allplay. Меню Kinobox — это источники, не заметка.
     }
 
     private String cleanSelectedControlLabel(PlayerControlsBridge.Menu menu, String kind) {
@@ -2787,7 +4983,8 @@ public class MainActivity extends Activity {
             return;
         }
         String title;
-        if (PlayerControlsBridge.KIND_TRANSLATION.equals(kind)) title = "Перевод / озвучка";
+        if (isKinoboxPlayerSourceMenu(menu)) title = "Плеер";
+        else if (PlayerControlsBridge.KIND_TRANSLATION.equals(kind)) title = "Перевод / озвучка";
         else if (PlayerControlsBridge.KIND_SEASON.equals(kind)) title = "Сезон";
         else title = "Серия";
         String[] options = menu.options.toArray(new String[0]);
@@ -2841,6 +5038,13 @@ public class MainActivity extends Activity {
             "Субтитры"
     };
 
+    private static final String[] PLAYER_CHOICES = {
+            "Alloha",
+            "Veoveo",
+            "Turbo",
+            "Collaps"
+    };
+
     private void showEditDialog(MovieRecord record) {
         LinearLayout form = new LinearLayout(this);
         form.setOrientation(LinearLayout.VERTICAL);
@@ -2855,26 +5059,32 @@ public class MainActivity extends Activity {
         choices.setOrientation(LinearLayout.HORIZONTAL);
         choices.setGravity(Gravity.TOP);
 
-        BrowserTab linkedTab = findTab(record.key);
-        PlayerControlsBridge.State liveControls = linkedTab == null ? null : linkedTab.controlsState;
-        Spinner translation = choiceSpinner(translationOptions(record.translation,
-                        liveControls == null ? null : liveControls.translation), record.translation,
+        String shownPlayer = record.shownPlayerLabel();
+        String shownVoice = record.shownTranslation();
+        int shownSeason = record.shownSeason();
+        int shownEpisode = record.shownEpisode();
+        Spinner player = choiceSpinner(playerOptions(shownPlayer), shownPlayer,
+                "Свой плеер", false);
+        Spinner translation = choiceSpinner(translationOptions(shownVoice, null), shownVoice,
                 "Свой вариант перевода", false);
-        Spinner season = choiceSpinner(numberOptions(record.season,
-                        liveControls == null ? null : liveControls.season),
-                record.season > 0 ? String.valueOf(record.season) : "",
+        Spinner season = choiceSpinner(numberOptions(shownSeason, null),
+                shownSeason > 0 ? String.valueOf(shownSeason) : "",
                 "Номер сезона", true);
-        Spinner episode = choiceSpinner(numberOptions(record.episode,
-                        liveControls == null ? null : liveControls.episode),
-                record.episode > 0 ? String.valueOf(record.episode) : "",
+        Spinner episode = choiceSpinner(numberOptions(shownEpisode, null),
+                shownEpisode > 0 ? String.valueOf(shownEpisode) : "",
                 "Номер серии", true);
 
+        LinearLayout playerBlock = fieldBlock("Плеер", player);
         LinearLayout translationBlock = fieldBlock("Перевод / озвучка", translation);
         LinearLayout seasonBlock = fieldBlock("Сезон", season);
         LinearLayout episodeBlock = fieldBlock("Серия", episode);
 
-        choices.addView(translationBlock, new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 2f));
+        choices.addView(playerBlock, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1.4f));
+        LinearLayout.LayoutParams translationParams = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1.8f);
+        translationParams.setMargins(dp(10), 0, 0, 0);
+        choices.addView(translationBlock, translationParams);
         LinearLayout.LayoutParams seasonParams = new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         seasonParams.setMargins(dp(10), 0, 0, 0);
@@ -2901,19 +5111,83 @@ public class MainActivity extends Activity {
                 .create();
         dialog.setOnShowListener(d -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             record.note = note.getText().toString().trim();
-            record.translation = selectedChoice(translation);
-            boolean liveMetadata = linkedTab != null && linkedTab.controlsState != null
-                    && linkedTab.controlsState.supported;
-            record.translationManual = !liveMetadata && !record.translation.isEmpty();
-            record.season = parsePositiveInt(selectedChoice(season));
-            record.episode = parsePositiveInt(selectedChoice(episode));
-            record.episodeManual = !liveMetadata && (record.season > 0 || record.episode > 0);
+            long now = System.currentTimeMillis();
+            saveNotesPlayer(record, selectedChoice(player), now);
+            saveNotesTranslation(record, selectedChoice(translation), now);
+            saveNotesEpisode(record, parsePositiveInt(selectedChoice(season)),
+                    parsePositiveInt(selectedChoice(episode)), now);
             store.update(record);
             refreshHome();
             refreshPlayerToolbars();
             dialog.dismiss();
         }));
         dialog.show();
+    }
+
+    private List<String> playerOptions(String current) {
+        List<String> values = new ArrayList<>();
+        values.add(CHOICE_EMPTY);
+        for (String option : PLAYER_CHOICES) values.add(option);
+        String clean = MovieRecord.canonicalizePlayer(current);
+        if (!clean.isEmpty() && !containsIgnoreCase(values, clean)) values.add(clean);
+        values.add(CHOICE_OTHER);
+        return values;
+    }
+
+    private void saveNotesPlayer(MovieRecord record, String chosen, long now) {
+        String clean = MovieRecord.canonicalizePlayer(chosen);
+        if (clean.isEmpty()) {
+            record.playerManual = false;
+            record.notesPlayerAt = 0L;
+            record.notesPlayerLabel = "";
+            record.notesPlayerIndex = -1;
+            return;
+        }
+        String auto = MovieRecord.canonicalizePlayer(record.autoPlayerLabel);
+        if (!record.playerManual && clean.equalsIgnoreCase(auto)) return;
+        record.playerManual = true;
+        record.notesPlayerAt = now;
+        record.notesPlayerLabel = clean;
+        record.notesPlayerIndex = playerIndexForLabel(clean);
+    }
+
+    private void saveNotesTranslation(MovieRecord record, String chosen, long now) {
+        String clean = chosen == null ? "" : chosen.trim();
+        if (clean.isEmpty()) {
+            record.translationManual = false;
+            record.notesTranslationAt = 0L;
+            record.translation = "";
+            return;
+        }
+        if (!record.translationManual && clean.equalsIgnoreCase(
+                record.autoTranslation == null ? "" : record.autoTranslation)) return;
+        record.translationManual = true;
+        record.notesTranslationAt = now;
+        record.translation = clean;
+    }
+
+    private void saveNotesEpisode(MovieRecord record, int season, int episode, long now) {
+        if (season <= 0 && episode <= 0) {
+            record.episodeManual = false;
+            record.notesEpisodeAt = 0L;
+            record.season = 0;
+            record.episode = 0;
+            return;
+        }
+        if (!record.episodeManual && season == record.autoSeason && episode == record.autoEpisode) return;
+        record.episodeManual = true;
+        record.notesEpisodeAt = now;
+        record.season = Math.max(0, season);
+        record.episode = Math.max(0, episode);
+    }
+
+    private static int playerIndexForLabel(String label) {
+        String canon = MovieRecord.canonicalizePlayer(label).toLowerCase(Locale.ROOT);
+        if (canon.equals("alloha")) return 0;
+        if (canon.equals("veoveo")) return 1;
+        if (canon.equals("turbo")) return 2;
+        if (canon.equals("collaps")) return 3;
+        return -1;
     }
 
     private List<String> translationOptions(String current, PlayerControlsBridge.Menu liveMenu) {
@@ -3094,187 +5368,1785 @@ public class MainActivity extends Activity {
         return block;
     }
 
+    private void dismissSettingsOverlay() {
+        if (settingsOverlay == null) return;
+        ViewGroup parent = (ViewGroup) settingsOverlay.getParent();
+        if (parent != null) parent.removeView(settingsOverlay);
+        settingsOverlay = null;
+        settingsGrid = null;
+        settingsNavRestyle.clear();
+        settingsSystemPanel = SYSTEM_PANEL_NONE;
+        settingsTimerStatus = null;
+        settingsTimerCardSub = null;
+        handler.removeCallbacks(settingsTimerRefresher);
+        addressDraftFrom = "";
+        addressDraftTo = "";
+        addressRuleError = "";
+        sleepTimerDraft = "";
+        sleepTimerError = "";
+        if (appRoot != null && recentsOverlay == null) {
+            appRoot.setDescendantFocusability(ViewGroup.FOCUS_BEFORE_DESCENDANTS);
+        }
+    }
+
+    /** Назад из настроек: масштаб, плотность и акцент применяются пересозданием, как и раньше. */
+    private void closeSettings() {
+        dismissSettingsOverlay();
+        if (settingsRecreatePending) {
+            settingsRecreatePending = false;
+            recreate();
+            return;
+        }
+        if (settingsEntry != null) settingsEntry.requestFocus();
+    }
+
+    /** Действие из настроек, которое открывает свой диалог поверх главной. */
+    private View.OnClickListener closeSettingsThen(Runnable action) {
+        return v -> {
+            dismissSettingsOverlay();
+            action.run();
+        };
+    }
+
     private void showSettingsDialog() {
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(18), dp(8), dp(18), dp(12));
+        showSettingsDialog(0, null);
+    }
 
-        LinearLayout appInfo = new LinearLayout(this);
-        appInfo.setOrientation(LinearLayout.HORIZONTAL);
-        appInfo.setGravity(Gravity.CENTER_VERTICAL);
-        appInfo.setPadding(dp(14), dp(10), dp(14), dp(10));
-        appInfo.setBackground(roundedStroke(PANEL_2, BORDER, 14, 1));
+    /** Настройки макета 13.32: панель сверху, пилюли разделов слева, сетка карточек 3×408 справа. */
+    private void showSettingsDialog(int category, String focusTag) {
+        showSettingsDialog(category, focusTag, SYSTEM_PANEL_NONE);
+    }
 
-        ImageView appLogo = new ImageView(this);
-        appLogo.setImageResource(R.drawable.ic_brand_sofa);
-        appLogo.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
-        appInfo.addView(appLogo, new LinearLayout.LayoutParams(dp(42), dp(42)));
+    private void showSettingsDialog(int category, String focusTag, int systemPanel) {
+        dismissSettingsOverlay();
+        settingsSystemPanel = systemPanel;
+        settingsCategory = Math.max(0, Math.min(SETTINGS_TITLES.length - 1, category));
 
-        LinearLayout appText = new LinearLayout(this);
-        appText.setOrientation(LinearLayout.VERTICAL);
-        appText.setPadding(dp(12), 0, dp(12), 0);
-        TextView appName = text("Сиди и смотри", 17, TEXT);
-        appName.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        appText.addView(appName);
-        TextView version = text("Версия " + shortAppVersion(), 12, MUTED);
-        appText.addView(version);
-        appInfo.addView(appText, new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        FrameLayout root = new FrameLayout(this);
+        root.setBackground(shellBackdrop(true));
+        root.setClickable(true);
+        root.setClipChildren(phonePlayerSurface());
 
-        Button updateApp = smallButton(UpdateManager.hasAvailableUpdate(this)
-                ? "Обновить" : "Проверить обновления");
-        updateApp.setTextSize(12);
-        updateApp.setSingleLine(true);
-        updateApp.setMinHeight(0);
-        updateApp.setMinimumHeight(0);
-        updateApp.setPadding(dp(14), 0, dp(14), 0);
-        appInfo.addView(updateApp, new LinearLayout.LayoutParams(
-                dp(compact ? 150 : 188), dp(40)));
-        box.addView(appInfo, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.setClipChildren(false);
+        FrameLayout back = shCircleButton(R.drawable.ic_v2_arrow_left, btn(64), btn(28));
+        back.setTag("settings:back");
+        back.setContentDescription("Назад на главную");
+        back.setOnClickListener(v -> closeSettings());
+        top.addView(back, new LinearLayout.LayoutParams(btn(64), btn(64)));
+        TextView title = shDisplay("Настройки", phonePlayerSurface() ? 30 : 58, 800, SH_INK);
+        title.setLetterSpacing(-0.03f);
+        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        titleLp.leftMargin = u(24);
+        top.addView(title, titleLp);
+        if (!phonePlayerSurface()) {
+            top.addView(settingsAppBlock(), new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, u(84)));
+        }
+        FrameLayout.LayoutParams topLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, phonePlayerSurface() ? u(56) : u(84));
+        topLp.leftMargin = shellSide();
+        topLp.rightMargin = shellSide();
+        topLp.topMargin = phonePlayerSurface() ? u(12) : u(44);
+        root.addView(top, topLp);
 
-        Button theme = settingsButton("Режим: " + themeModeLabel(), "");
-        Button manualAd = settingsButton("Удалить рекламу", "");
-        Button undoAdRule = settingsButton("Отменить удаление", "");
-        Button addressRules = settingsButton("Подмена адреса: " + playerUrlRules.activeRuleLabel(), "");
-        Button send = settingsButton("Экспорт данных", "");
-        Button receive = settingsButton("Импорт данных", "");
-        Button diagnostics = settingsButton("Диагностический отчёт", "");
-        Button sleepTimer = settingsButton(sleepTimerSettingsLabel(), "");
-        Button clearHistory = settingsButton("Очистить историю", "");
-        Button clearFavorites = settingsButton("Очистить избранное", "");
+        LinearLayout nav = new LinearLayout(this);
+        nav.setOrientation(phonePlayerSurface() ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        nav.setClipChildren(false);
+        settingsNavRestyle.clear();
+        settingsNavIds = new int[SETTINGS_TITLES.length];
+        for (int i = 0; i < SETTINGS_TITLES.length; i++) {
+            View item = settingsNavItem(i);
+            settingsNavIds[i] = item.getId();
+            LinearLayout.LayoutParams itemLp = phonePlayerSurface()
+                    ? new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, u(48))
+                    : new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, u(92));
+            if (phonePlayerSurface()) itemLp.rightMargin = u(8);
+            else itemLp.bottomMargin = u(10);
+            nav.addView(item, itemLp);
+        }
+        if (phonePlayerSurface()) {
+            HorizontalScrollView navScroll = new HorizontalScrollView(this);
+            navScroll.setHorizontalScrollBarEnabled(false);
+            navScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+            navScroll.addView(nav, new HorizontalScrollView.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            FrameLayout.LayoutParams navLp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            navLp.leftMargin = shellSide();
+            navLp.rightMargin = shellSide();
+            navLp.topMargin = u(76);
+            root.addView(navScroll, navLp);
+        } else {
+            FrameLayout.LayoutParams navLp = new FrameLayout.LayoutParams(u(450), ViewGroup.LayoutParams.WRAP_CONTENT);
+            navLp.leftMargin = u(72);
+            navLp.topMargin = u(196);
+            root.addView(nav, navLp);
+        }
 
-        LinearLayout columns = new LinearLayout(this);
-        columns.setOrientation(LinearLayout.HORIZONTAL);
-        columns.setGravity(Gravity.TOP);
-        LinearLayout.LayoutParams columnsParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        columnsParams.setMargins(0, dp(10), 0, 0);
-        box.addView(columns, columnsParams);
+        settingsGrid = new LinearLayout(this);
+        settingsGrid.setOrientation(LinearLayout.VERTICAL);
+        settingsGrid.setClipChildren(!phonePlayerSurface());
+        if (phonePlayerSurface()) {
+            ScrollView gridScroll = new ScrollView(this);
+            gridScroll.setVerticalScrollBarEnabled(false);
+            gridScroll.setClipChildren(true);
+            gridScroll.setClipToPadding(true);
+            gridScroll.addView(settingsGrid, new ScrollView.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            FrameLayout.LayoutParams gridLp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+            gridLp.leftMargin = shellSide();
+            gridLp.rightMargin = shellSide();
+            gridLp.topMargin = u(132);
+            gridLp.bottomMargin = u(16);
+            root.addView(gridScroll, gridLp);
+        } else {
+            FrameLayout.LayoutParams gridLp = new FrameLayout.LayoutParams(u(1272), ViewGroup.LayoutParams.WRAP_CONTENT);
+            gridLp.leftMargin = u(576);
+            gridLp.topMargin = u(196);
+            root.addView(settingsGrid, gridLp);
+        }
+        renderSettingsGrid();
 
-        LinearLayout appearanceCard = settingsCard("Оформление");
-        appearanceCard.addView(theme, settingsCardButtonParams());
-        columns.addView(appearanceCard, settingsColumnParams(true));
+        LinearLayout hints = new LinearLayout(this);
+        hints.setOrientation(LinearLayout.HORIZONTAL);
+        hints.addView(settingsHint("OK", "изменить"));
+        hints.addView(settingsHint("← →", "значение"));
+        hints.addView(settingsHint("Назад", "на главную"));
+        FrameLayout.LayoutParams hintsLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, u(48), Gravity.BOTTOM | Gravity.START);
+        hintsLp.leftMargin = shellSide();
+        hintsLp.bottomMargin = phonePlayerSurface() ? u(10) : u(44);
+        if (!phonePlayerSurface()) root.addView(hints, hintsLp);
 
-        LinearLayout adCard = settingsCard("Реклама");
-        adCard.addView(manualAd, settingsCardButtonParams());
-        adCard.addView(undoAdRule, settingsCardButtonParams());
-        columns.addView(adCard, settingsColumnParams(false));
+        settingsOverlay = root;
+        ViewGroup host = shellRoot != null ? shellRoot : appRoot;
+        if (appRoot != null && host != appRoot) {
+            appRoot.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+        }
+        host.addView(root, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        View target = focusTag == null ? null : root.findViewWithTag(focusTag);
+        if (target == null) target = root.findViewWithTag("nav:" + settingsCategory);
+        if (target != null) target.requestFocus();
+    }
 
-        LinearLayout playerCard = settingsCard("Плеер");
-        TextView uaStatus = text("Режим браузера: Windows Chrome", 11, MUTED);
-        uaStatus.setPadding(dp(12), 0, dp(12), dp(6));
-        playerCard.addView(uaStatus);
-        playerCard.addView(addressRules, settingsCardButtonParams());
-        columns.addView(playerCard, settingsColumnParams(false));
+    private ShellUi.Surface settingsGlass(float radius) {
+        return new ShellUi.Surface().radius(radius)
+                .fill(shellDay ? SH_GLASS : ShellUi.alpha(0xFFFFFF, 0.075f)).stroke(SH_EDGE, hair());
+    }
 
-        LinearLayout dataCard = settingsCard("Данные");
-        dataCard.addView(send, settingsCardButtonParams());
-        dataCard.addView(receive, settingsCardButtonParams());
-        columns.addView(dataCard, settingsColumnParams(false));
+    private View settingsAppBlock() {
+        LinearLayout app = new LinearLayout(this);
+        app.setOrientation(LinearLayout.HORIZONTAL);
+        app.setGravity(Gravity.CENTER_VERTICAL);
+        app.setClipChildren(false);
+        app.setPadding(u(12), 0, u(12), 0);
+        app.setBackground(settingsGlass(-1f));
+        app.addView(brandTile(60f, 19f, false), new LinearLayout.LayoutParams(u(60), u(60)));
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        texts.addView(shText("Сиди и смотри", 23, 700, SH_INK), new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        TextView version = shText("Версия " + shortAppVersion(), 19, 400, SH_MUTE);
+        LinearLayout.LayoutParams versionLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        versionLp.topMargin = u(3);
+        texts.addView(version, versionLp);
+        LinearLayout.LayoutParams textsLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        textsLp.leftMargin = u(16);
+        app.addView(texts, textsLp);
 
-        LinearLayout systemCard = settingsCard("Система");
-        systemCard.addView(diagnostics, settingsCardButtonParams());
-        systemCard.addView(sleepTimer, settingsCardButtonParams());
-        columns.addView(systemCard, settingsColumnParams(false));
+        FrameLayout telegram = shCircleButton(R.drawable.ic_v2_telegram, btn(60), btn(28));
+        telegram.setTag("settings:telegram");
+        telegram.setContentDescription("Telegram");
+        telegram.setOnClickListener(v -> openTelegram());
+        LinearLayout.LayoutParams telegramLp = new LinearLayout.LayoutParams(btn(60), btn(60));
+        telegramLp.leftMargin = u(28);
+        app.addView(telegram, telegramLp);
 
-        TextView dangerTitle = settingsSection("Очистка данных");
-        dangerTitle.setPadding(dp(4), dp(10), dp(4), dp(5));
-        box.addView(dangerTitle);
-        LinearLayout dangerRow = settingsGridRow();
-        dangerRow.addView(clearHistory, settingsGridButtonParams(true));
-        dangerRow.addView(clearFavorites, settingsGridButtonParams(false));
-        box.addView(dangerRow, settingsGridRowParams());
-
-        AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle("Настройки")
-                .setView(box)
-                .setNegativeButton("Закрыть", null)
-                .create();
-
-        diagnostics.setOnClickListener(v -> {
-            dialog.dismiss();
-            startDiagnosticsCollection();
-        });
-        send.setOnClickListener(v -> {
-            dialog.dismiss();
-            showTransferDataDialog();
-        });
-        receive.setOnClickListener(v -> {
-            dialog.dismiss();
-            showReceiveDataDialog();
-        });
-        theme.setOnClickListener(v -> showThemeDialog());
-        sleepTimer.setOnClickListener(v -> {
-            dialog.dismiss();
-            showSleepTimerDialog();
-        });
-        manualAd.setOnClickListener(v -> {
-            dialog.dismiss();
-            if (activeTab == null || activeTab.webView == null) toast("Сначала откройте фильм или сериал");
-            else startAdRemovalMode(activeTab);
-        });
-        undoAdRule.setOnClickListener(v -> undoManualAdRemoval());
-        addressRules.setOnClickListener(v -> {
-            dialog.dismiss();
-            showAddressReplacementDialog();
-        });
-        updateApp.setOnClickListener(v -> {
+        TextView update = shText(UpdateManager.hasAvailableUpdate(this) ? "Обновить" : "Проверить обновления",
+                22, 700, Color.WHITE);
+        update.setTag("settings:update");
+        update.setGravity(Gravity.CENTER);
+        update.setPadding(btn(30), 0, btn(30), 0);
+        shFocusable(update);
+        Runnable restyle = () -> {
+            ShellUi.Surface bg = shHot(-1f);
+            if (update.isFocused()) {
+                bg.ring(0f, u(5), ShellUi.alpha(0xFFFFFF, 0.85f))
+                        .glow(ShellUi.alpha(SH_HOT[0], 0.55f), u(40), u(12));
+            }
+            update.setBackground(bg);
+        };
+        restyle.run();
+        shOnFocus(update, restyle, 1f);
+        final boolean[] checking = {false};
+        update.setOnClickListener(v -> {
+            if (checking[0]) return;
             if (UpdateManager.hasAvailableUpdate(this)) {
-                dialog.dismiss();
+                dismissSettingsOverlay();
                 UpdateManager.startAvailableUpdate(this);
                 return;
             }
-            updateApp.setEnabled(false);
-            updateApp.setText("Проверяю…");
+            checking[0] = true;
+            update.setText("Проверяю…");
             UpdateManager.check(this, true, available -> {
+                checking[0] = false;
                 setUpdateAvailable(available);
-                updateApp.setEnabled(true);
-                updateApp.setText(available ? "Обновить" : "Проверить обновления");
+                update.setText(available ? "Обновить" : "Проверить обновления");
             });
         });
-        clearHistory.setOnClickListener(v -> confirmClearHistory());
-        clearFavorites.setOnClickListener(v -> confirmClearFavorites());
-        dialog.setOnShowListener(v -> {
-            if (dialog.getWindow() != null && !compact) {
-                int width = (int) (getResources().getDisplayMetrics().widthPixels * 0.92f);
-                dialog.getWindow().setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT);
-            }
-        });
-        dialog.show();
+        LinearLayout.LayoutParams updateLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, btn(60));
+        updateLp.leftMargin = u(12);
+        app.addView(update, updateLp);
+        return app;
     }
 
-    private LinearLayout settingsCard(String title) {
+    private int settingsIconInk(int index) {
+        if (index == 0 || !shellDay) return SETTINGS_ICON_INK[index];
+        int[] day = {0xFFFFFFFF, 0xFF5B3FE0, 0xFF0A86B0, 0xFFB8600F, 0xFF138A55};
+        return day[index];
+    }
+
+    private FrameLayout settingsIconCircle(int index, int iconRes, int size, int iconSize) {
+        FrameLayout circle = new FrameLayout(this);
+        circle.setBackground(index == 0
+                ? new ShellUi.Surface().radius(-1f).gradient(135f, SH_HOT)
+                : new ShellUi.Surface().radius(-1f).fill(SETTINGS_ICON_BG[index]));
+        circle.addView(shIcon(iconRes, settingsIconInk(index)),
+                new FrameLayout.LayoutParams(iconSize, iconSize, Gravity.CENTER));
+        return circle;
+    }
+
+    /** Пункт раздела: фокус сразу выбирает раздел, OK уводит в его карточки. */
+    private View settingsNavItem(int index) {
+        LinearLayout item = new LinearLayout(this);
+        item.setId(View.generateViewId());
+        item.setTag("nav:" + index);
+        item.setOrientation(LinearLayout.HORIZONTAL);
+        item.setGravity(Gravity.CENTER_VERTICAL);
+        item.setPadding(phonePlayerSurface() ? u(10) : u(18), 0,
+                phonePlayerSurface() ? u(10) : u(18), 0);
+        item.setClipChildren(false);
+        shFocusable(item);
+        item.setContentDescription(SETTINGS_TITLES[index]);
+        int circleSize = phonePlayerSurface() ? u(32) : u(58);
+        int circleIconSize = phonePlayerSurface() ? u(16) : u(28);
+        FrameLayout circle = settingsIconCircle(index, SETTINGS_ICONS[index], circleSize, circleIconSize);
+        ImageView circleIcon = (ImageView) circle.getChildAt(0);
+        item.addView(circle, new LinearLayout.LayoutParams(circleSize, circleSize));
+        TextView label = shText(SETTINGS_TITLES[index], phonePlayerSurface() ? 18 : 26, 700,
+                ShellUi.alpha(SH_INK, 0.78f));
+        LinearLayout.LayoutParams labelLp = phonePlayerSurface()
+                ? new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT)
+                : new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        labelLp.leftMargin = phonePlayerSurface() ? u(8) : u(20);
+        item.addView(label, labelLp);
+        Runnable restyle = () -> {
+            boolean selected = settingsCategory == index;
+            boolean focused = item.isFocused();
+            ShellUi.Surface bg = new ShellUi.Surface().radius(-1f);
+            if (selected) {
+                bg.fill(SH_ON).glow(ShellUi.alpha(0x7A5CFF, 0.4f), u(50), u(18));
+                if (focused) bg.ring(0f, u(6), SH_RING);
+            } else if (focused) {
+                bg.fill(SH_GLASS_HI);
+            }
+            item.setBackground(bg);
+            // На белой пилюле выбранного раздела тонированный круг теряется — как у «Оформления» в макете.
+            if (selected) {
+                circle.setBackground(new ShellUi.Surface().radius(-1f).gradient(135f, SH_HOT));
+                circleIcon.setColorFilter(Color.WHITE, PorterDuff.Mode.SRC_IN);
+            } else if (index == 0) {
+                circle.setBackground(new ShellUi.Surface().radius(-1f).fill(ShellUi.alpha(0xFF2E83, 0.22f)));
+                circleIcon.setColorFilter(shellDay ? 0xFFD0306E : 0xFFFF8FBA, PorterDuff.Mode.SRC_IN);
+            } else {
+                circle.setBackground(new ShellUi.Surface().radius(-1f).fill(SETTINGS_ICON_BG[index]));
+                circleIcon.setColorFilter(settingsIconInk(index), PorterDuff.Mode.SRC_IN);
+            }
+            label.setTextColor(selected ? SH_ON_INK : ShellUi.alpha(SH_INK, 0.78f));
+        };
+        settingsNavRestyle.add(restyle);
+        restyle.run();
+        item.setOnFocusChangeListener((v, focused) -> {
+            if (focused) selectSettingsCategory(index);
+            else restyle.run();
+            invalidateShell();
+        });
+        item.setOnClickListener(v -> {
+            selectSettingsCategory(index);
+            focusFirstSettingsControl();
+        });
+        return item;
+    }
+
+    private void selectSettingsCategory(int index) {
+        boolean changed = settingsCategory != index;
+        settingsCategory = index;
+        if (changed) renderSettingsGrid();
+        for (Runnable restyle : settingsNavRestyle) restyle.run();
+    }
+
+    private void focusFirstSettingsControl() {
+        if (settingsGrid == null) return;
+        ArrayList<View> focusables = settingsGrid.getFocusables(View.FOCUS_FORWARD);
+        if (!focusables.isEmpty()) focusables.get(0).requestFocus();
+    }
+
+    private View settingsHint(String key, String value) {
+        LinearLayout pill = new LinearLayout(this);
+        pill.setOrientation(LinearLayout.HORIZONTAL);
+        pill.setGravity(Gravity.CENTER_VERTICAL);
+        pill.setPadding(u(20), 0, u(20), 0);
+        pill.setBackground(settingsGlass(-1f));
+        pill.addView(shText(key, 20, 700, SH_INK));
+        TextView text = shText(value, 20, 400, SH_MUTE);
+        LinearLayout.LayoutParams textLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        textLp.leftMargin = u(10);
+        pill.addView(text, textLp);
+        pill.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, u(48)));
+        ((LinearLayout.LayoutParams) pill.getLayoutParams()).rightMargin = u(16);
+        return pill;
+    }
+
+    private void renderSettingsGrid() {
+        if (settingsGrid == null) return;
+        handler.removeCallbacks(settingsTimerRefresher);
+        settingsTimerStatus = null;
+        settingsTimerCardSub = null;
+        settingsGrid.removeAllViews();
+        int half = phonePlayerSurface() ? 0 : (u(1272) - u(24)) / 2;
+        switch (settingsCategory) {
+            case 0: {
+                LinearLayout first = settingsRow();
+                addSettingsCard(first, themeCard(), 2 * u(408) + u(24));
+                addSettingsCard(first, accentCard(), u(408));
+                LinearLayout second = settingsRow();
+                addSettingsCard(second, scaleCard(true), u(408));
+                addSettingsCard(second, scaleCard(false), u(408));
+                addSettingsCard(second, densityCard(), u(408));
+                LinearLayout third = settingsRow();
+                addSettingsCard(third, settingsToggleCard("toggle:motion", "Уменьшить анимации", null,
+                        reduceMotion, on -> {
+                            reduceMotion = on;
+                            uiPrefs().edit().putBoolean(KEY_REDUCE_MOTION, on).apply();
+                        }), u(408));
+                addSettingsCard(third, settingsToggleCard("toggle:favorites", "Хочу посмотреть на главной", null,
+                        isHomeFavoritesEnabled(), on -> {
+                            uiPrefs().edit().putBoolean(KEY_HOME_FAVORITES, on).apply();
+                            applyHomeSectionVisibility();
+                        }), u(408));
+                addSettingsCard(third, settingsToggleCard("toggle:history", "История на главной", null,
+                        isHomeHistoryEnabled(), on -> {
+                            uiPrefs().edit().putBoolean(KEY_HOME_HISTORY, on).apply();
+                            applyHomeSectionVisibility();
+                        }), u(408));
+                break;
+            }
+            case 1: {
+                addSettingsCard(settingsRow(), settingsToggleCard("toggle:voice", "Помнить озвучку",
+                        "Озвучка запоминается для каждого фильма", isRememberVoiceEnabled(),
+                        on -> uiPrefs().edit().putBoolean(KEY_REMEMBER_VOICE, on).apply()), u(1272));
+                addSettingsCard(settingsRow(), addressRulesCard(), u(1272));
+                break;
+            }
+            case 2: {
+                LinearLayout row = settingsRow();
+                addSettingsCard(row, settingsActionCard("action:qr-export", 2, R.drawable.ic_v2_qr,
+                        "Экспорт QR настроек", "Оформление, главная, плеер и правила ad-block",
+                        closeSettingsThen(this::showSettingsQrExportDialog)), half);
+                addSettingsCard(row, settingsActionCard("action:qr-import", 2, R.drawable.ic_v2_qr,
+                        "Импорт QR настроек", "Перенести настройки с другого устройства",
+                        closeSettingsThen(this::showSettingsQrImportDialog)), half);
+                break;
+            }
+            case 3: {
+                boolean diagnosticsOpen = settingsSystemPanel == SYSTEM_PANEL_DIAGNOSTICS;
+                boolean timerOpen = settingsSystemPanel == SYSTEM_PANEL_TIMER;
+                LinearLayout first = settingsRow();
+                addSettingsCard(first, settingsActionCard("action:diagnostics", 3, R.drawable.ic_v2_cpu,
+                        "Диагностический отчёт", diagnosticsCardSubtitle(),
+                        v -> toggleSystemPanel(SYSTEM_PANEL_DIAGNOSTICS), diagnosticsOpen), half);
+                View sleepCard = settingsActionCard("action:sleep", 3, R.drawable.ic_v2_history,
+                        "Таймер сна", sleepTimerStatusText(), v -> toggleSystemPanel(SYSTEM_PANEL_TIMER), timerOpen);
+                settingsTimerCardSub = sleepCard.findViewWithTag("action:sleep:sub");
+                addSettingsCard(first, sleepCard, half);
+                if (diagnosticsOpen) addSettingsCard(settingsRow(), diagnosticsPanel(), u(1272));
+                if (timerOpen) addSettingsCard(settingsRow(), sleepTimerPanel(), u(1272));
+                if (sleepTimerEndsAt > 0L) handler.postDelayed(settingsTimerRefresher, 15_000L);
+                LinearLayout second = settingsRow();
+                addSettingsCard(second, settingsActionCard("action:backup-send", 3, R.drawable.ic_v2_cpu,
+                        "Резервная копия фильмов", "Передать историю и «Хочу посмотреть»",
+                        closeSettingsThen(this::showTransferDataDialog)), half);
+                addSettingsCard(second, settingsActionCard("action:backup-receive", 3, R.drawable.ic_v2_cpu,
+                        "Импорт резервной копии", "Получить копию с другого устройства",
+                        closeSettingsThen(this::showReceiveDataDialog)), half);
+                break;
+            }
+            default: {
+                LinearLayout row = settingsRow();
+                addSettingsCard(row, settingsActionCard("action:clear-history", 4, R.drawable.ic_v2_history,
+                        "Очистить недавние", "Удалить историю просмотра",
+                        v -> confirmClearHistory()), half);
+                addSettingsCard(row, settingsActionCard("action:clear-favorites", 4, R.drawable.ic_v2_heart,
+                        "Очистить «Хочу посмотреть»", "Снять отметки со всех фильмов",
+                        v -> confirmClearFavorites()), half);
+                break;
+            }
+        }
+        // Влево из первой карточки ряда — в выбранный раздел, а не в ближайший по геометрии.
+        int navId = settingsCategory < settingsNavIds.length ? settingsNavIds[settingsCategory] : View.NO_ID;
+        for (int i = 0; i < settingsGrid.getChildCount(); i++) {
+            View row = settingsGrid.getChildAt(i);
+            if (!(row instanceof ViewGroup) || ((ViewGroup) row).getChildCount() == 0) continue;
+            ArrayList<View> focusables = ((ViewGroup) row).getChildAt(0).getFocusables(View.FOCUS_FORWARD);
+            if (!focusables.isEmpty()) focusables.get(0).setNextFocusLeftId(navId);
+        }
+    }
+
+    private LinearLayout settingsRow() {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(phonePortraitUi() ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+        row.setClipChildren(false);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        if (settingsGrid.getChildCount() > 0) lp.topMargin = phonePlayerSurface() ? u(12) : u(24);
+        settingsGrid.addView(row, lp);
+        return row;
+    }
+
+    private void addSettingsCard(LinearLayout row, View card, int width) {
+        LinearLayout.LayoutParams lp;
+        if (phonePortraitUi()) {
+            lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            if (row.getChildCount() > 0) lp.topMargin = u(12);
+        } else if (phoneLandscapeUi()) {
+            lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+            if (row.getChildCount() > 0) lp.leftMargin = u(12);
+        } else {
+            lp = new LinearLayout.LayoutParams(width, ViewGroup.LayoutParams.MATCH_PARENT);
+            if (row.getChildCount() > 0) lp.leftMargin = u(24);
+        }
+        row.addView(card, lp);
+    }
+
+    private LinearLayout settingsCardBase() {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(6), dp(6), dp(6), dp(8));
-        card.setBackground(roundedStroke(PANEL_2, BORDER, 12, 1));
-        TextView heading = settingsSection(title);
-        heading.setPadding(dp(8), dp(4), dp(8), dp(7));
-        card.addView(heading);
+        card.setClipChildren(false);
+        card.setPadding(u(28), u(26), u(28), u(26));
+        card.setBackground(settingsGlass(u(30)));
         return card;
     }
 
-    private LinearLayout.LayoutParams settingsColumnParams(boolean first) {
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        params.setMargins(first ? 0 : dp(4), 0, dp(4), 0);
-        return params;
+    /** Заголовок карточки: слева название 27/700, справа подпись 21/600 по базовой линии. */
+    private TextView[] settingsHeading(LinearLayout card, String title, String side) {
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setBaselineAligned(true);
+        TextView name = shText(title, phonePlayerSurface() ? 20 : 27, 700, SH_INK);
+        if (phonePlayerSurface()) {
+            name.setSingleLine(false);
+            name.setMaxLines(2);
+        }
+        head.addView(name, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView note = null;
+        if (side != null) {
+            note = shText(side, phonePlayerSurface() ? 16 : 21, 600, SH_MUTE);
+            head.addView(note);
+        }
+        card.addView(head, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        return new TextView[]{name, note};
+    }
+
+    /** Карточка в фокусе по макету: белая, 1.03, кольцо 6px и розовое свечение 0 24 70. */
+    private void styleSettingsCard(View card, boolean focused) {
+        card.setBackground(focused
+                ? new ShellUi.Surface().radius(u(30)).fill(SH_ON)
+                        .ring(0f, u(6), shellDay ? SH_RING : ShellUi.alpha(0xFFFFFF, 0.2f))
+                        .glow(ShellUi.alpha(SH_HOT[0], 0.5f), u(70), u(24))
+                : settingsGlass(u(30)));
+    }
+
+    private View themeCard() {
+        String[] modes = {"night", "day", "system"};
+        String[] labels = {"Ночь", "День", "Системная"};
+        String current = getThemeMode();
+        String currentLabel = labels[0];
+        for (int i = 0; i < modes.length; i++) if (modes[i].equals(current)) currentLabel = labels[i];
+        LinearLayout card = settingsCardBase();
+        settingsHeading(card, "Тема", currentLabel);
+        LinearLayout tiles = new LinearLayout(this);
+        tiles.setOrientation(LinearLayout.HORIZONTAL);
+        tiles.setClipChildren(false);
+        for (int i = 0; i < modes.length; i++) {
+            LinearLayout.LayoutParams lp = phonePlayerSurface()
+                    ? new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    : new LinearLayout.LayoutParams(u(240), ViewGroup.LayoutParams.WRAP_CONTENT);
+            if (i > 0) lp.leftMargin = phonePlayerSurface() ? u(8) : u(22);
+            tiles.addView(themeTile(modes[i], labels[i], modes[i].equals(current)), lp);
+        }
+        LinearLayout.LayoutParams tilesLp = new LinearLayout.LayoutParams(
+                phonePlayerSurface() ? ViewGroup.LayoutParams.MATCH_PARENT
+                        : ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        tilesLp.topMargin = u(22);
+        card.addView(tiles, tilesLp);
+        return card;
+    }
+
+    private View themeTile(String mode, String label, boolean selected) {
+        LinearLayout tile = new LinearLayout(this);
+        tile.setOrientation(LinearLayout.VERTICAL);
+        tile.setClipChildren(false);
+        tile.setTag("theme:" + mode);
+        shFocusable(tile);
+        tile.setContentDescription("Тема: " + label);
+
+        FrameLayout frame = new FrameLayout(this);
+        frame.setClipChildren(false);
+        FrameLayout preview = new FrameLayout(this);
+        int b2;
+        int b3;
+        if ("day".equals(mode)) {
+            preview.setBackground(new ShellUi.Surface().radius(u(20)).gradient(135f, 0xFFFFFFFF, 0xFFEDE9FF));
+            b2 = 0xFFC9BCFF;
+            b3 = 0xFFE3DDFA;
+        } else if ("system".equals(mode)) {
+            preview.setBackground(new ShellUi.Surface().radius(u(20)).gradient(135f,
+                    new int[]{0xFF1A1240, 0xFF1A1240, 0xFFF4F1FF, 0xFFF4F1FF}, new float[]{0f, 0.5f, 0.5f, 1f}));
+            b2 = 0x8C7A5CFF;
+            b3 = 0xFFD7CEFF;
+        } else {
+            preview.setBackground(new ShellUi.Surface().radius(u(20)).gradient(135f, 0xFF1A1240, 0xFF0B0820));
+            b2 = 0x8C7A5CFF;
+            b3 = 0x24FFFFFF;
+        }
+        preview.setClipToOutline(true);
+        preview.setClipChildren(true);
+        preview.setForeground(new ShellUi.Surface().radius(u(20)).stroke(ShellUi.alpha(0xFFFFFF, 0.14f), hair()));
+        addPreviewBlock(preview, 16, 18, 60, 10, 6, 0xFFFF2E83);
+        addPreviewBlock(preview, 16, 44, 120, 70, 10, b2);
+        addPreviewBlock(preview, 146, 44, 76, 70, 10, b3);
+        fitThemePreview(preview);
+        frame.addView(preview, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        if (selected) {
+            FrameLayout ok = new FrameLayout(this);
+            ok.setBackground(shHot(-1f));
+            ok.addView(shIcon(R.drawable.ic_v2_check, Color.WHITE),
+                    new FrameLayout.LayoutParams(u(20), u(20), Gravity.CENTER));
+            FrameLayout.LayoutParams okLp = new FrameLayout.LayoutParams(u(34), u(34), Gravity.TOP | Gravity.END);
+            okLp.topMargin = u(10);
+            okLp.rightMargin = u(10);
+            frame.addView(ok, okLp);
+        }
+        tile.addView(frame, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, phonePlayerSurface() ? u(92) : u(148)));
+        if (phonePlayerSurface()) {
+            frame.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+                int width = r - l;
+                if (width <= 0) return;
+                int height = Math.max(u(72), Math.round(width * 148f / 240f));
+                ViewGroup.LayoutParams lp = v.getLayoutParams();
+                if (lp != null && lp.height != height) {
+                    lp.height = height;
+                    v.setLayoutParams(lp);
+                }
+            });
+        }
+        TextView caption = shText(label, phonePlayerSurface() ? 16 : 22, 600, selected ? SH_INK : SH_MUTE);
+        caption.setGravity(Gravity.CENTER_HORIZONTAL);
+        if (phonePlayerSurface()) {
+            caption.setSingleLine(false);
+            caption.setMaxLines(2);
+        }
+        LinearLayout.LayoutParams captionLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        captionLp.topMargin = u(8);
+        tile.addView(caption, captionLp);
+
+        Runnable restyle = () -> {
+            boolean focused = tile.isFocused();
+            ShellUi.Surface ring = new ShellUi.Surface().radius(u(20));
+            if (focused) {
+                ring.ring(0f, u(4), SH_BG).ring(u(4), u(8), SH_INK)
+                        .glow(ShellUi.alpha(SH_HOT[0], 0.45f), u(40), u(12));
+            } else if (selected) {
+                ring.ring(0f, u(4), SH_BG).ring(u(4), u(8), SH_HOT[0]);
+            }
+            frame.setBackground(ring);
+            caption.setTextColor(selected || focused ? SH_INK : SH_MUTE);
+        };
+        restyle.run();
+        shOnFocus(tile, restyle, 1f);
+        tile.setOnClickListener(v -> {
+            if (!mode.equals(getThemeMode())) setThemeMode(mode);
+        });
+        return tile;
+    }
+
+    private void addPreviewBlock(FrameLayout preview, float x, float y, float w, float h, float radius, int color) {
+        View block = new View(this);
+        block.setTag(new Object[]{x, y, w, h, radius, color});
+        block.setBackground(new ShellUi.Surface().radius(u(radius)).fill(color));
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(u(w), u(h));
+        lp.leftMargin = u(x);
+        lp.topMargin = u(y);
+        preview.addView(block, lp);
+    }
+
+    /** Макет превью темы 240×148 подгоняется под фактическую ширину плитки. */
+    private void fitThemePreview(FrameLayout preview) {
+        preview.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            int width = r - l;
+            int height = b - t;
+            if (width <= 0 || height <= 0) return;
+            float sx = width / 240f;
+            float sy = height / 148f;
+            for (int i = 0; i < preview.getChildCount(); i++) {
+                View child = preview.getChildAt(i);
+                Object tag = child.getTag();
+                if (!(tag instanceof Object[])) continue;
+                Object[] design = (Object[]) tag;
+                if (design.length < 6) continue;
+                FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) child.getLayoutParams();
+                int nextW = Math.max(1, Math.round(((Float) design[2]) * sx));
+                int nextH = Math.max(1, Math.round(((Float) design[3]) * sy));
+                int nextL = Math.round(((Float) design[0]) * sx);
+                int nextT = Math.round(((Float) design[1]) * sy);
+                if (lp.width != nextW || lp.height != nextH
+                        || lp.leftMargin != nextL || lp.topMargin != nextT) {
+                    lp.width = nextW;
+                    lp.height = nextH;
+                    lp.leftMargin = nextL;
+                    lp.topMargin = nextT;
+                    child.setLayoutParams(lp);
+                }
+                child.setBackground(new ShellUi.Surface()
+                        .radius(Math.max(1f, ((Float) design[4]) * Math.min(sx, sy)))
+                        .fill((Integer) design[5]));
+            }
+        });
+    }
+
+    private View accentCard() {
+        String[] labels = {"мягкий", "обычный", "яркий"};
+        LinearLayout card = settingsCardBase();
+        settingsHeading(card, "Сила акцента", accentStrengthLabel());
+        LinearLayout dots = new LinearLayout(this);
+        dots.setOrientation(LinearLayout.HORIZONTAL);
+        dots.setClipChildren(false);
+        int current = Math.max(0, Math.min(2, accentStrength));
+        for (int i = 0; i < labels.length; i++) {
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            if (i > 0) lp.leftMargin = u(26);
+            dots.addView(accentDot(i, labels[i], i == current), lp);
+        }
+        LinearLayout.LayoutParams dotsLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        dotsLp.topMargin = u(30);
+        card.addView(dots, dotsLp);
+        return card;
+    }
+
+    private View accentDot(int index, String label, boolean selected) {
+        LinearLayout item = new LinearLayout(this);
+        item.setOrientation(LinearLayout.VERTICAL);
+        item.setGravity(Gravity.CENTER_HORIZONTAL);
+        item.setClipChildren(false);
+        item.setTag("accent:" + index);
+        shFocusable(item);
+        item.setContentDescription("Сила акцента: " + label);
+        View dot = new View(this);
+        item.addView(dot, new LinearLayout.LayoutParams(u(76), u(76)));
+        TextView caption = shText(label, 20, 600, selected ? SH_INK : SH_MUTE);
+        LinearLayout.LayoutParams captionLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        captionLp.topMargin = u(12);
+        item.addView(caption, captionLp);
+        Runnable restyle = () -> {
+            boolean focused = item.isFocused();
+            ShellUi.Surface bg = new ShellUi.Surface().radius(-1f).gradient(135f, ACCENT_SWATCHES[index]);
+            if (selected) bg.ring(0f, u(4), shellDay ? 0xFFFFFFFF : 0xFF1A1340).ring(u(4), u(8), SH_INK);
+            else if (focused) bg.ring(0f, u(4), shellDay ? 0xFFFFFFFF : 0xFF1A1340).ring(u(4), u(8), SH_HOT[0]);
+            if (focused) bg.glow(ShellUi.alpha(ACCENT_SWATCHES[index][0], 0.6f), u(36), u(10));
+            dot.setBackground(bg);
+            caption.setTextColor(selected || focused ? SH_INK : SH_MUTE);
+        };
+        restyle.run();
+        shOnFocus(item, restyle, 1.06f);
+        item.setOnClickListener(v -> setShellAccent(index));
+        return item;
+    }
+
+    private void setShellAccent(int value) {
+        if (accentStrength == value) return;
+        accentStrength = value;
+        uiPrefs().edit().putInt(KEY_ACCENT_STRENGTH, value).apply();
+        applyThemePalette();
+        applyShellPalette();
+        settingsRecreatePending = true;
+        showSettingsDialog(settingsCategory, "accent:" + value);
+    }
+
+    /** «+» и «−» сразу меняют размер внутри карточки. Остальной экран обновится при выходе. */
+    private View scaleCard(boolean textScale) {
+        LinearLayout card = settingsCardBase();
+        card.setTag(textScale ? "scale:text" : "scale:buttons");
+        String titleText = textScale ? "Масштаб текста" : "Масштаб кнопок";
+        TextView[] head = settingsHeading(card, titleText, textScale ? "Аа" : null);
+
+        LinearLayout big = new LinearLayout(this);
+        big.setOrientation(LinearLayout.HORIZONTAL);
+        big.setGravity(Gravity.CENTER_VERTICAL);
+        big.setClipChildren(false);
+        FrameLayout minus = scaleStepButton(textScale ? "scale:text:minus" : "scale:buttons:minus",
+                textScale ? "Уменьшить масштаб текста" : "Уменьшить масштаб кнопок",
+                R.drawable.ic_v2_minus);
+        ImageView minusIcon = (ImageView) minus.getChildAt(0);
+        FrameLayout plus = scaleStepButton(textScale ? "scale:text:plus" : "scale:buttons:plus",
+                textScale ? "Увеличить масштаб текста" : "Увеличить масштаб кнопок",
+                R.drawable.ic_v2_plus);
+        ImageView plusIcon = (ImageView) plus.getChildAt(0);
+        float scale = textScale ? uiTextScale : uiButtonScale;
+        TextView value = shDisplay(Math.round(scale * 100) + "%", 64, 800, SH_INK);
+        value.setLetterSpacing(-0.03f);
+        fitScaleValue(value);
+        big.addView(minus, new LinearLayout.LayoutParams(btn(60), btn(60)));
+        LinearLayout.LayoutParams valueLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        valueLp.leftMargin = u(22);
+        valueLp.rightMargin = u(22);
+        big.addView(value, valueLp);
+        big.addView(plus, new LinearLayout.LayoutParams(btn(60), btn(60)));
+        LinearLayout.LayoutParams bigLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bigLp.topMargin = u(18);
+        card.addView(big, bigLp);
+        String hint = textScale ? "от 85 до 135 %" : "кнопки плеера и вкладки";
+        TextView preview = shText(hint, 21, 400, SH_MUTE);
+        LinearLayout.LayoutParams previewLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        previewLp.topMargin = u(14);
+        card.addView(preview, previewLp);
+
+        Runnable restyle = () -> {
+            boolean focused = card.hasFocus();
+            styleSettingsCard(card, focused);
+            head[0].setTextColor(focused ? SH_ON_INK : SH_INK);
+            if (head[1] != null) head[1].setTextColor(focused ? SH_ON_SUB : SH_MUTE);
+            value.setTextColor(focused ? SH_ON_INK : SH_INK);
+            preview.setTextColor(focused ? SH_ON_SUB : SH_MUTE);
+            int idle = focused ? SH_ON_CHIP : ShellUi.alpha(SH_INK, 0.14f);
+            int idleInk = focused ? SH_ON_INK : SH_INK;
+            styleScaleStep(minus, minusIcon, minus.isFocused(), idle, idleInk);
+            styleScaleStep(plus, plusIcon, plus.isFocused(), idle, idleInk);
+            invalidateShell();
+        };
+        restyle.run();
+        minus.setOnFocusChangeListener((v, focused) -> restyle.run());
+        plus.setOnFocusChangeListener((v, focused) -> restyle.run());
+        Runnable applyScale = () -> {
+            float now = textScale ? uiTextScale : uiButtonScale;
+            value.setText(Math.round(now * 100) + "%");
+            if (textScale) {
+                head[0].setTextSize(TypedValue.COMPLEX_UNIT_PX, textPx(27));
+                head[0].setTypeface(ShellUi.font(this, ShellUi.INTER, 700, 27));
+                if (head[1] != null) {
+                    head[1].setTextSize(TypedValue.COMPLEX_UNIT_PX, textPx(21));
+                    head[1].setTypeface(ShellUi.font(this, ShellUi.INTER, 600, 21));
+                }
+                preview.setTextSize(TypedValue.COMPLEX_UNIT_PX, textPx(21));
+                preview.setTypeface(ShellUi.font(this, ShellUi.INTER, 400, 21));
+            } else {
+                resizeScaleStep(minus, minusIcon);
+                resizeScaleStep(plus, plusIcon);
+            }
+            fitScaleValue(value);
+            card.requestLayout();
+            invalidateShell();
+        };
+        minus.setOnClickListener(v -> bumpShellScale(textScale, -0.05f, applyScale));
+        plus.setOnClickListener(v -> bumpShellScale(textScale, 0.05f, applyScale));
+        return card;
+    }
+
+    private FrameLayout scaleStepButton(String tag, String description, int iconRes) {
+        FrameLayout button = new FrameLayout(this);
+        button.setTag(tag);
+        button.setContentDescription(description);
+        button.setClipChildren(false);
+        shFocusable(button);
+        button.addView(shIcon(iconRes, SH_INK), new FrameLayout.LayoutParams(btn(26), btn(26), Gravity.CENTER));
+        return button;
+    }
+
+    private void styleScaleStep(FrameLayout button, ImageView icon, boolean hot, int idleFill, int idleInk) {
+        button.setBackground(hot ? shHot(-1f) : new ShellUi.Surface().radius(-1f).fill(idleFill));
+        icon.setColorFilter(hot ? Color.WHITE : idleInk, PorterDuff.Mode.SRC_IN);
+    }
+
+    private void resizeScaleStep(FrameLayout button, ImageView icon) {
+        ViewGroup.LayoutParams lp = button.getLayoutParams();
+        lp.width = btn(60);
+        lp.height = btn(60);
+        button.setLayoutParams(lp);
+        ViewGroup.LayoutParams iconLp = icon.getLayoutParams();
+        iconLp.width = btn(26);
+        iconLp.height = btn(26);
+        icon.setLayoutParams(iconLp);
+    }
+
+    private void bumpShellScale(boolean textScale, float delta, Runnable applied) {
+        float current = textScale ? uiTextScale : uiButtonScale;
+        float next = clampFloat(Math.round((current + delta) * 20f) / 20f, 0.85f, 1.35f);
+        if (next == current) return;
+        if (textScale) {
+            uiTextScale = next;
+            uiPrefs().edit().putFloat(KEY_TEXT_SCALE, next).apply();
+        } else {
+            uiButtonScale = next;
+            uiPrefs().edit().putFloat(KEY_BUTTON_SCALE, next).apply();
+        }
+        settingsRecreatePending = true;
+        applied.run();
+    }
+
+    /** «135%» помещается рядом с кнопками максимального размера, меньший масштаб заметно меньше. */
+    private void fitScaleValue(TextView value) {
+        int reserved = Math.round(u(60) * 1.35f) * 2 + u(44);
+        int available = u(408 - 56) - reserved;
+        float maxPx = 64f * shellScale * 1.35f;
+        value.setTypeface(ShellUi.font(this, ShellUi.MEDEO, 800, 64));
+        value.setTextSize(TypedValue.COMPLEX_UNIT_PX, maxPx);
+        float width = value.getPaint().measureText("135%");
+        if (available > 0 && width > available) maxPx *= available / width;
+        value.setTextSize(TypedValue.COMPLEX_UNIT_PX, maxPx * (uiTextScale / 1.35f));
+    }
+
+    private View densityCard() {
+        String[] values = {"dense", "normal", "comfortable"};
+        String[] labels = {"плотный", "обычный", "свободный"};
+        LinearLayout card = settingsCardBase();
+        settingsHeading(card, "Плотность списка", null);
+        LinearLayout segments = new LinearLayout(this);
+        segments.setOrientation(LinearLayout.HORIZONTAL);
+        segments.setPadding(u(6), u(6), u(6), u(6));
+        segments.setBackground(new ShellUi.Surface().radius(-1f)
+                .fill(shellDay ? ShellUi.alpha(SH_INK, 0.06f) : ShellUi.alpha(0x000000, 0.25f)));
+        List<Runnable> restyles = new ArrayList<>();
+        for (int i = 0; i < values.length; i++) {
+            String value = values[i];
+            TextView segment = shText(labels[i], 19, 600, SH_MUTE);
+            segment.setGravity(Gravity.CENTER);
+            // CSS lets «свободный» overflow its 12px padding; Android would ellipsize it instead.
+            segment.setPadding(u(8), 0, u(8), 0);
+            segment.setTag("density:" + value);
+            shFocusable(segment);
+            Runnable restyle = () -> {
+                boolean selected = value.equals(listDensity);
+                boolean focused = segment.isFocused();
+                if (focused) segment.setBackground(shHot(-1f));
+                else if (selected) segment.setBackground(new ShellUi.Surface().radius(-1f).fill(SH_ON));
+                else segment.setBackground(null);
+                segment.setTextColor(focused ? Color.WHITE : (selected ? SH_ON_INK : SH_MUTE));
+            };
+            restyles.add(restyle);
+            restyle.run();
+            shOnFocus(segment, restyle, 1f);
+            segment.setOnClickListener(v -> {
+                if (value.equals(listDensity)) return;
+                listDensity = value;
+                uiPrefs().edit().putString(KEY_LIST_DENSITY, value).apply();
+                settingsRecreatePending = true;
+                for (Runnable r : restyles) r.run();
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+            if (i > 0) lp.leftMargin = u(2);
+            segments.addView(segment, lp);
+        }
+        LinearLayout.LayoutParams segLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, u(64));
+        segLp.topMargin = u(30);
+        card.addView(segments, segLp);
+        return card;
+    }
+
+    private View settingsToggleCard(String tag, String label, String subtitle, boolean on, ShellToggle apply) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.HORIZONTAL);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setClipChildren(false);
+        card.setPadding(u(28), u(18), u(28), u(18));
+        card.setMinimumHeight(u(120));
+        card.setTag(tag);
+        shFocusable(card);
+        card.setContentDescription(label);
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        TextView name = shText(label, 25, 700, SH_INK);
+        name.setSingleLine(false);
+        name.setMaxLines(2);
+        if (subtitle == null) name.setMaxWidth(u(260));
+        texts.addView(name);
+        TextView sub = null;
+        if (subtitle != null) {
+            sub = shText(subtitle, 21, 400, SH_MUTE);
+            sub.setSingleLine(false);
+            sub.setMaxLines(2);
+            LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            subLp.topMargin = u(6);
+            texts.addView(sub, subLp);
+        }
+        card.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        FrameLayout track = new FrameLayout(this);
+        View knob = new View(this);
+        FrameLayout.LayoutParams knobLp = new FrameLayout.LayoutParams(u(34), u(34), Gravity.CENTER_VERTICAL);
+        knobLp.leftMargin = u(5);
+        track.addView(knob, knobLp);
+        LinearLayout.LayoutParams trackLp = new LinearLayout.LayoutParams(u(76), u(44));
+        trackLp.leftMargin = u(20);
+        card.addView(track, trackLp);
+
+        final boolean[] state = {on};
+        final TextView subView = sub;
+        Runnable restyle = () -> {
+            boolean focused = card.isFocused();
+            styleSettingsCard(card, focused);
+            name.setTextColor(focused ? SH_ON_INK : SH_INK);
+            if (subView != null) subView.setTextColor(focused ? SH_ON_SUB : SH_MUTE);
+            int ink = focused ? SH_ON_INK : SH_INK;
+            track.setBackground(state[0] ? shHot(-1f)
+                    : new ShellUi.Surface().radius(-1f).fill(ShellUi.alpha(ink, 0.18f)));
+            ShellUi.Surface knobBg = new ShellUi.Surface().radius(-1f).fill(Color.WHITE);
+            if (!state[0] && (focused != shellDay)) knobBg.stroke(ShellUi.alpha(0x140F2E, 0.14f), hair());
+            knob.setBackground(knobBg);
+            knob.setTranslationX(state[0] ? u(32) : 0f);
+        };
+        restyle.run();
+        shOnFocus(card, restyle, 1.03f);
+        card.setOnClickListener(v -> {
+            state[0] = !state[0];
+            apply.set(state[0]);
+            restyle.run();
+        });
+        return card;
+    }
+
+    private View settingsActionCard(String tag, int category, int iconRes, String title, String subtitle,
+                                    View.OnClickListener click) {
+        return settingsActionCard(tag, category, iconRes, title, subtitle, click, false);
+    }
+
+    /** expanded — под карточкой открыта её панель: шеврон смотрит вниз, рамка в цвет акцента. */
+    private View settingsActionCard(String tag, int category, int iconRes, String title, String subtitle,
+                                    View.OnClickListener click, boolean expanded) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.HORIZONTAL);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setClipChildren(false);
+        card.setPadding(u(24), u(22), u(28), u(22));
+        card.setMinimumHeight(u(132));
+        card.setTag(tag);
+        shFocusable(card);
+        card.setContentDescription(title);
+        card.addView(settingsIconCircle(category, iconRes, u(64), u(30)), new LinearLayout.LayoutParams(u(64), u(64)));
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        TextView name = shText(title, 27, 700, SH_INK);
+        texts.addView(name);
+        TextView sub = shText(subtitle == null ? "" : subtitle, 21, 400, SH_MUTE);
+        sub.setTag(tag + ":sub");
+        sub.setSingleLine(false);
+        sub.setMaxLines(2);
+        LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        subLp.topMargin = u(6);
+        texts.addView(sub, subLp);
+        LinearLayout.LayoutParams textsLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        textsLp.leftMargin = u(22);
+        card.addView(texts, textsLp);
+        ImageView chevron = shIcon(R.drawable.ic_v2_chevron_right, SH_MUTE);
+        if (expanded) chevron.setRotation(90f);
+        LinearLayout.LayoutParams chevronLp = new LinearLayout.LayoutParams(u(28), u(28));
+        chevronLp.leftMargin = u(16);
+        card.addView(chevron, chevronLp);
+        Runnable restyle = () -> {
+            boolean focused = card.isFocused();
+            styleSettingsCard(card, focused);
+            if (expanded && !focused) {
+                card.setBackground(new ShellUi.Surface().radius(u(30))
+                        .fill(shellDay ? SH_GLASS : ShellUi.alpha(0xFFFFFF, 0.075f))
+                        .stroke(ShellUi.alpha(SH_HOT[0], 0.85f), u(3)));
+            }
+            name.setTextColor(focused ? SH_ON_INK : SH_INK);
+            sub.setTextColor(focused ? SH_ON_SUB : SH_MUTE);
+            chevron.setColorFilter(focused ? SH_ON_INK : SH_MUTE, PorterDuff.Mode.SRC_IN);
+        };
+        restyle.run();
+        shOnFocus(card, restyle, 1.03f);
+        card.setOnClickListener(click);
+        return card;
+    }
+
+    private interface TextSink {
+        void set(String value);
+    }
+
+    /** Перерисовать карточки раздела, не теряя фокус: tag задаёт цель, иначе — текущий элемент. */
+    private void refreshSettingsGrid(String focusTag) {
+        if (settingsGrid == null || settingsOverlay == null) return;
+        View focus = getCurrentFocus();
+        boolean focusInGrid = focus != null && isInside(focus, settingsGrid);
+        String tag = focusTag;
+        if (tag == null && focusInGrid && focus.getTag() instanceof String) tag = (String) focus.getTag();
+        renderSettingsGrid();
+        View target = tag == null ? null : settingsGrid.findViewWithTag(tag);
+        if (target != null) target.requestFocus();
+        else if (focusInGrid) focusFirstSettingsControl();
+        invalidateShell();
+    }
+
+    /** Пилюля внутри карточки: выбор (selected — белая с галочкой) или действие (primary — градиент). */
+    private LinearLayout settingsPill(String tag, String label, boolean selected, boolean primary) {
+        LinearLayout pill = new LinearLayout(this);
+        pill.setOrientation(LinearLayout.HORIZONTAL);
+        pill.setGravity(Gravity.CENTER);
+        pill.setPadding(u(26), 0, u(26), 0);
+        pill.setClipChildren(false);
+        pill.setTag(tag);
+        shFocusable(pill);
+        pill.setContentDescription(label);
+        ImageView check = null;
+        if (selected) {
+            check = shIcon(R.drawable.ic_v2_check, SH_HOT[0]);
+            LinearLayout.LayoutParams checkLp = new LinearLayout.LayoutParams(u(22), u(22));
+            checkLp.rightMargin = u(10);
+            pill.addView(check, checkLp);
+        }
+        TextView text = shText(label, 22, 600, SH_INK);
+        text.setMaxWidth(u(560));
+        pill.addView(text);
+        final ImageView checkView = check;
+        Runnable restyle = () -> {
+            boolean focused = pill.isFocused();
+            ShellUi.Surface bg;
+            int ink;
+            if (primary || focused) {
+                bg = shHot(-1f);
+                if (focused) {
+                    bg.ring(0f, u(4), shellDay ? SH_INK : ShellUi.alpha(0xFFFFFF, 0.85f))
+                            .glow(ShellUi.alpha(SH_HOT[0], 0.5f), u(36), u(10));
+                }
+                ink = Color.WHITE;
+            } else if (selected) {
+                bg = new ShellUi.Surface().radius(-1f).fill(SH_ON);
+                ink = SH_ON_INK;
+            } else {
+                bg = new ShellUi.Surface().radius(-1f)
+                        .fill(ShellUi.alpha(SH_INK, shellDay ? 0.06f : 0.08f)).stroke(SH_EDGE, hair());
+                ink = SH_INK;
+            }
+            pill.setBackground(bg);
+            text.setTextColor(ink);
+            if (checkView != null) checkView.setColorFilter(focused ? Color.WHITE : SH_HOT[0], PorterDuff.Mode.SRC_IN);
+        };
+        restyle.run();
+        shOnFocus(pill, restyle, 1f);
+        return pill;
+    }
+
+    private FrameLayout settingsIconPill(String tag, int iconRes, String description) {
+        FrameLayout button = new FrameLayout(this);
+        button.setTag(tag);
+        shFocusable(button);
+        button.setClipChildren(false);
+        button.setContentDescription(description);
+        ImageView icon = shIcon(iconRes, SH_INK);
+        button.addView(icon, new FrameLayout.LayoutParams(u(24), u(24), Gravity.CENTER));
+        Runnable restyle = () -> {
+            boolean focused = button.isFocused();
+            ShellUi.Surface bg = focused ? shHot(-1f).ring(0f, u(4), shellDay ? SH_INK : ShellUi.alpha(0xFFFFFF, 0.85f))
+                    : new ShellUi.Surface().radius(-1f).fill(ShellUi.alpha(SH_INK, shellDay ? 0.06f : 0.08f))
+                            .stroke(SH_EDGE, hair());
+            button.setBackground(bg);
+            icon.setColorFilter(focused ? Color.WHITE : SH_INK, PorterDuff.Mode.SRC_IN);
+        };
+        restyle.run();
+        shOnFocus(button, restyle, 1f);
+        return button;
+    }
+
+    /** Поле ввода в оформлении поиска: стеклянная пилюля, в фокусе — светлее и с обводкой. */
+    private EditText settingsField(String tag, String hint, String value, boolean numeric, TextSink draft) {
+        EditText field = new EditText(this, null, 0, R.style.SidiSearchEdit);
+        field.setTag(tag);
+        field.setSingleLine(true);
+        field.setText(value);
+        field.setHint(hint);
+        field.setTextColor(SH_INK);
+        field.setHintTextColor(ShellUi.alpha(SH_INK, 0.5f));
+        field.setTextSize(TypedValue.COMPLEX_UNIT_PX, textPx(24));
+        field.setTypeface(ShellUi.font(this, ShellUi.INTER, 500, 24));
+        field.setIncludeFontPadding(false);
+        field.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        field.setPadding(u(26), 0, u(26), 0);
+        field.setHighlightColor(ShellUi.alpha(SH_HOT[0], 0.35f));
+        field.setInputType(numeric ? android.text.InputType.TYPE_CLASS_NUMBER
+                : android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI);
+        clearFieldChrome(field);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) field.setBackgroundTintList(null);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            GradientDrawable cursor = new GradientDrawable();
+            cursor.setColor(SH_HOT[0]);
+            cursor.setSize(Math.max(2, u(3)), u(28));
+            field.setTextCursorDrawable(cursor);
+        }
+        int idleFill = shellDay ? SH_GLASS : ShellUi.alpha(0xFFFFFF, 0.07f);
+        Runnable restyle = () -> {
+            boolean focused = field.hasFocus();
+            field.setBackground(new ShellUi.Surface().radius(-1f)
+                    .fill(focused ? SH_GLASS_HI : idleFill)
+                    .stroke(focused ? ShellUi.alpha(SH_INK, 0.55f) : SH_EDGE, focused ? u(3) : hair()));
+            invalidateShell();
+        };
+        restyle.run();
+        field.setOnFocusChangeListener((v, focused) -> restyle.run());
+        field.addTextChangedListener(new android.text.TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+            }
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+            }
+
+            @Override
+            public void afterTextChanged(android.text.Editable s) {
+                draft.set(s.toString());
+            }
+        });
+        return field;
+    }
+
+    private void hideKeyboardFor(View view) {
+        try {
+            InputMethodManager input = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (input != null && view != null) input.hideSoftInputFromWindow(view.getWindowToken(), 0);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** Пилюли переносятся по строкам, как flex-wrap: ширина каждой известна после measure. */
+    private LinearLayout settingsFlow(List<View> items, int maxWidth, int height, int gap) {
+        LinearLayout rows = new LinearLayout(this);
+        rows.setOrientation(LinearLayout.VERTICAL);
+        rows.setClipChildren(false);
+        LinearLayout row = null;
+        int used = 0;
+        int widthSpec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED);
+        int heightSpec = View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY);
+        for (View item : items) {
+            item.measure(widthSpec, heightSpec);
+            int width = item.getMeasuredWidth();
+            if (row == null || used + gap + width > maxWidth) {
+                row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setClipChildren(false);
+                LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                if (rows.getChildCount() > 0) rowLp.topMargin = gap;
+                rows.addView(row, rowLp);
+                used = 0;
+            }
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, height);
+            if (row.getChildCount() > 0) {
+                lp.leftMargin = gap;
+                used += gap;
+            }
+            row.addView(item, lp);
+            used += width;
+        }
+        return rows;
+    }
+
+    /** «Плеер» → подмена адреса: все правила списком from → to, новое правило в той же карточке. */
+    private View addressRulesCard() {
+        // ADDRESS_RULES_COMBINED: список подмен и форма нового правила живут в одной карточке.
+        LinearLayout card = settingsCardBase();
+        String activeLabel = playerUrlRules.activeRuleLabel();
+        settingsHeading(card, "Подмена адреса", phonePlayerSurface() ? null : activeLabel);
+        if (phonePlayerSurface()) {
+            TextView active = settingsWrapText(activeLabel, 16, 600, SH_MUTE);
+            LinearLayout.LayoutParams activeLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            activeLp.topMargin = u(6);
+            card.addView(active, activeLp);
+        }
+        TextView note = settingsWrapText(
+                "Меняет часть ссылки перед открытием плеера. Открытый плеер перезагрузится.",
+                21, 400, SH_MUTE);
+        LinearLayout.LayoutParams noteLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        noteLp.topMargin = u(8);
+        card.addView(note, noteLp);
+
+        String activeId = playerUrlRules.activeRuleId();
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        list.setClipChildren(false);
+        list.addView(addressRuleRow("", "без подмены", "открывать исходную ссылку",
+                activeId.isEmpty(), false), addressRuleRowLp(false));
+        for (PlayerUrlRules.Rule rule : playerUrlRules.allRules()) {
+            list.addView(addressRuleRow(rule.id, PlayerUrlRules.substitutionLabel(rule),
+                    rule.builtIn ? "встроенное правило" : "своё правило",
+                    rule.id.equals(activeId), !rule.builtIn), addressRuleRowLp(true));
+        }
+        LinearLayout.LayoutParams listLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        listLp.topMargin = u(16);
+        card.addView(list, listLp);
+        fillAddressNewRuleForm(card);
+        return card;
+    }
+
+    private LinearLayout.LayoutParams addressRuleRowLp(boolean spaced) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        if (spaced) lp.topMargin = u(8);
+        return lp;
+    }
+
+    private TextView settingsWrapText(String value, float css, int weight, int color) {
+        TextView text = shText(value, css, weight, color);
+        text.setSingleLine(false);
+        text.setMaxLines(4);
+        text.setEllipsize(null);
+        return text;
+    }
+
+    private View addressRuleRow(String id, String substitution, String kind, boolean selected, boolean custom) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setClipChildren(false);
+
+        LinearLayout pill = new LinearLayout(this);
+        pill.setOrientation(LinearLayout.HORIZONTAL);
+        pill.setGravity(Gravity.CENTER_VERTICAL);
+        pill.setPadding(u(18), u(12), u(18), u(12));
+        pill.setClipChildren(false);
+        pill.setTag("rule:" + id);
+        shFocusable(pill);
+        pill.setContentDescription(substitution + ", " + kind);
+        ImageView check = null;
+        if (selected) {
+            check = shIcon(R.drawable.ic_v2_check, SH_HOT[0]);
+            LinearLayout.LayoutParams checkLp = new LinearLayout.LayoutParams(u(22), u(22));
+            checkLp.rightMargin = u(10);
+            pill.addView(check, checkLp);
+        }
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        TextView title = settingsWrapText(substitution, phonePlayerSurface() ? 18 : 22, 700, SH_INK);
+        title.setMaxLines(2);
+        TextView sub = settingsWrapText(kind, phonePlayerSurface() ? 14 : 18, 400, SH_MUTE);
+        sub.setMaxLines(1);
+        texts.addView(title, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        subLp.topMargin = u(3);
+        texts.addView(sub, subLp);
+        pill.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        final ImageView checkView = check;
+        final TextView titleView = title;
+        final TextView subView = sub;
+        Runnable restyle = () -> {
+            boolean focused = pill.isFocused();
+            ShellUi.Surface bg;
+            int ink;
+            int mute;
+            if (focused) {
+                bg = shHot(-1f);
+                bg.ring(0f, u(4), shellDay ? SH_INK : ShellUi.alpha(0xFFFFFF, 0.85f))
+                        .glow(ShellUi.alpha(SH_HOT[0], 0.5f), u(36), u(10));
+                ink = Color.WHITE;
+                mute = ShellUi.alpha(0xFFFFFF, 0.82f);
+            } else if (selected) {
+                bg = new ShellUi.Surface().radius(u(22)).fill(SH_ON);
+                ink = SH_ON_INK;
+                mute = ShellUi.alpha(SH_ON_INK, 0.62f);
+            } else {
+                bg = new ShellUi.Surface().radius(u(22))
+                        .fill(ShellUi.alpha(SH_INK, shellDay ? 0.06f : 0.08f)).stroke(SH_EDGE, hair());
+                ink = SH_INK;
+                mute = SH_MUTE;
+            }
+            pill.setBackground(bg);
+            titleView.setTextColor(ink);
+            subView.setTextColor(mute);
+            if (checkView != null) checkView.setColorFilter(focused ? Color.WHITE : SH_HOT[0], PorterDuff.Mode.SRC_IN);
+        };
+        restyle.run();
+        shOnFocus(pill, restyle, 1f);
+        pill.setOnClickListener(v -> {
+            String before = playerUrlRules.activeRuleId();
+            playerUrlRules.setActiveRule(id);
+            if (!before.equals(playerUrlRules.activeRuleId())) reloadActivePlayerForReplacementRule();
+            refreshSettingsGrid("rule:" + id);
+        });
+        row.addView(pill, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        if (!custom) return row;
+        FrameLayout remove = settingsIconPill("rule-del:" + id, R.drawable.ic_v2_x, "Удалить правило " + substitution);
+        remove.setOnClickListener(v -> {
+            String before = playerUrlRules.activeRuleId();
+            if (!playerUrlRules.deleteCustomRule(id)) return;
+            if (!before.equals(playerUrlRules.activeRuleId())) reloadActivePlayerForReplacementRule();
+            refreshSettingsGrid("rule:" + playerUrlRules.activeRuleId());
+        });
+        int removeSize = phonePlayerSurface() ? u(48) : u(60);
+        LinearLayout.LayoutParams removeLp = new LinearLayout.LayoutParams(removeSize, removeSize);
+        removeLp.leftMargin = u(8);
+        row.addView(remove, removeLp);
+        return row;
+    }
+
+    private void fillAddressNewRuleForm(LinearLayout card) {
+        View divider = new View(this);
+        divider.setBackgroundColor(SH_EDGE);
+        LinearLayout.LayoutParams dividerLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, u(1)));
+        dividerLp.topMargin = u(20);
+        card.addView(divider, dividerLp);
+        TextView formTitle = shText("Новое правило", phonePlayerSurface() ? 18 : 22, 700, SH_INK);
+        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        titleLp.topMargin = u(22);
+        card.addView(formTitle, titleLp);
+        TextView formNote = settingsWrapText("Добавленное правило сразу станет активным.",
+                phonePlayerSurface() ? 14 : 18, 400, SH_MUTE);
+        LinearLayout.LayoutParams formNoteLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        formNoteLp.topMargin = u(4);
+        card.addView(formNote, formNoteLp);
+
+        boolean stack = phonePortraitUi();
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(stack ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+        form.setGravity(stack ? Gravity.START : Gravity.CENTER_VERTICAL);
+        form.setClipChildren(false);
+        EditText from = settingsField("rule-new:from", "Что заменить", addressDraftFrom, false,
+                value -> addressDraftFrom = value);
+        from.setImeOptions(EditorInfo.IME_ACTION_NEXT);
+        EditText to = settingsField("rule-new:to", "На что заменить", addressDraftTo, false,
+                value -> addressDraftTo = value);
+        to.setImeOptions(EditorInfo.IME_ACTION_DONE);
+        LinearLayout add = settingsPill("rule-new:add", "Добавить", false, true);
+        if (stack) {
+            form.addView(from, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, u(56)));
+            LinearLayout.LayoutParams toLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, u(56));
+            toLp.topMargin = u(10);
+            form.addView(to, toLp);
+            LinearLayout.LayoutParams addLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, u(56));
+            addLp.topMargin = u(10);
+            form.addView(add, addLp);
+        } else {
+            form.addView(from, new LinearLayout.LayoutParams(0, u(64), 1f));
+            ImageView arrow = shIcon(R.drawable.ic_v2_chevron_right, SH_MUTE);
+            LinearLayout.LayoutParams arrowLp = new LinearLayout.LayoutParams(u(28), u(28));
+            arrowLp.leftMargin = u(14);
+            arrowLp.rightMargin = u(14);
+            form.addView(arrow, arrowLp);
+            form.addView(to, new LinearLayout.LayoutParams(0, u(64), 1f));
+            LinearLayout.LayoutParams addLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, u(64));
+            addLp.leftMargin = u(18);
+            form.addView(add, addLp);
+        }
+        LinearLayout.LayoutParams formLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        formLp.topMargin = u(12);
+        card.addView(form, formLp);
+        boolean error = !addressRuleError.isEmpty();
+        TextView hint = settingsWrapText(error ? addressRuleError
+                        : "Например: kinopoisk.ru → kino.win. OK на поле открывает клавиатуру.",
+                21, error ? 600 : 400, error ? SH_HOT[0] : SH_MUTE);
+        LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        hintLp.topMargin = u(12);
+        card.addView(hint, hintLp);
+
+        Runnable submit = () -> {
+            hideKeyboardFor(card);
+            String a = from.getText().toString().trim();
+            String b = to.getText().toString().trim();
+            if (a.isEmpty()) {
+                addressRuleError = "Введите, что заменить";
+                refreshSettingsGrid("rule-new:from");
+                return;
+            }
+            if (b.isEmpty()) {
+                addressRuleError = "Введите, на что заменить";
+                refreshSettingsGrid("rule-new:to");
+                return;
+            }
+            try {
+                PlayerUrlRules.Rule rule = playerUrlRules.addCustomRule(a, b);
+                addressDraftFrom = "";
+                addressDraftTo = "";
+                addressRuleError = "";
+                reloadActivePlayerForReplacementRule();
+                refreshSettingsGrid("rule:" + rule.id);
+            } catch (Throwable failure) {
+                addressRuleError = "Не удалось сохранить правило";
+                refreshSettingsGrid("rule-new:add");
+            }
+        };
+        add.setOnClickListener(v -> submit.run());
+        to.setOnEditorActionListener((v, actionId, event) -> {
+            if (actionId != EditorInfo.IME_ACTION_DONE) return false;
+            submit.run();
+            return true;
+        });
+    }
+
+    private void toggleSystemPanel(int panel) {
+        boolean open = settingsSystemPanel != panel;
+        settingsSystemPanel = open ? panel : SYSTEM_PANEL_NONE;
+        String focus = panel == SYSTEM_PANEL_DIAGNOSTICS ? "action:diagnostics" : "action:sleep";
+        if (open && panel == SYSTEM_PANEL_DIAGNOSTICS && activeDiagnosticsResult == null
+                && diagnosticsState != DIAGNOSTICS_COLLECTING) {
+            startInlineDiagnostics();
+        }
+        if (open && panel == SYSTEM_PANEL_TIMER) {
+            sleepTimerError = "";
+            focus = "timer:" + (sleepTimerEndsAt > 0L && isSleepPreset(sleepTimerSetMinutes) ? sleepTimerSetMinutes : 15);
+        }
+        refreshSettingsGrid(focus);
+    }
+
+    /** Назад при открытой панели «Системы» сворачивает её и возвращает фокус на вызвавшую карточку. */
+    private boolean collapseSystemPanel() {
+        if (settingsOverlay == null || settingsCategory != 3 || settingsSystemPanel == SYSTEM_PANEL_NONE) return false;
+        View focus = getCurrentFocus();
+        if (focus == null || settingsGrid == null || !isInside(focus, settingsGrid)) return false;
+        int panel = settingsSystemPanel;
+        settingsSystemPanel = SYSTEM_PANEL_NONE;
+        refreshSettingsGrid(panel == SYSTEM_PANEL_DIAGNOSTICS ? "action:diagnostics" : "action:sleep");
+        return true;
+    }
+
+    private String diagnosticsCardSubtitle() {
+        if (diagnosticsState == DIAGNOSTICS_COLLECTING) return "Собираю отчёт…";
+        if (activeDiagnosticsResult != null) return "Отчёт готов: QR-код и ссылка";
+        if (diagnosticsState == DIAGNOSTICS_FAILED) return "Не удалось собрать — OK, чтобы повторить";
+        return "Собрать отчёт для разбора проблем";
+    }
+
+    private void startInlineDiagnostics() {
+        final int generation = ++diagnosticsGeneration;
+        diagnosticsState = DIAGNOSTICS_COLLECTING;
+        diagnosticsError = "";
+        DiagnosticsManager.collectAndServe(this, new DiagnosticsManager.Callback() {
+            @Override
+            public void onSuccess(DiagnosticsManager.Result result) {
+                if (isFinishing() || (Build.VERSION.SDK_INT >= 17 && isDestroyed())
+                        || generation != diagnosticsGeneration) {
+                    result.stop();
+                    return;
+                }
+                if (activeDiagnosticsResult != null) activeDiagnosticsResult.stop();
+                activeDiagnosticsResult = result;
+                diagnosticsState = DIAGNOSTICS_IDLE;
+                onInlineDiagnosticsChanged(true);
+            }
+
+            @Override
+            public void onError(String message, Throwable error) {
+                if (isFinishing() || (Build.VERSION.SDK_INT >= 17 && isDestroyed())
+                        || generation != diagnosticsGeneration) return;
+                Log.e("SidiDiagnostics", message, error);
+                diagnosticsState = DIAGNOSTICS_FAILED;
+                diagnosticsError = message + "\n" + (error == null ? "Неизвестная ошибка" : error.getMessage());
+                onInlineDiagnosticsChanged(false);
+            }
+        });
+    }
+
+    private void onInlineDiagnosticsChanged(boolean ready) {
+        if (settingsOverlay != null && settingsCategory == 3) {
+            refreshSettingsGrid(null);
+        } else {
+            toast(ready ? "Диагностический отчёт готов: Настройки → Система"
+                    : "Не удалось собрать диагностический отчёт");
+        }
+    }
+
+    private View diagnosticsPanel() {
+        LinearLayout card = settingsCardBase();
+        DiagnosticsManager.Result result = activeDiagnosticsResult;
+        if (diagnosticsState == DIAGNOSTICS_COLLECTING) {
+            settingsHeading(card, "Собираю отчёт…", "несколько секунд");
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            ProgressBar spinner = new ProgressBar(this);
+            spinner.setIndeterminate(true);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                spinner.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(SH_HOT[0]));
+            }
+            row.addView(spinner, new LinearLayout.LayoutParams(u(48), u(48)));
+            TextView text = shText("Системный лог, сведения о WebView, плеере и устройстве", 22, 400, SH_INK_SOFT);
+            LinearLayout.LayoutParams textLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            textLp.leftMargin = u(20);
+            row.addView(text, textLp);
+            LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            rowLp.topMargin = u(22);
+            card.addView(row, rowLp);
+            return card;
+        }
+        if (result == null) {
+            settingsHeading(card, "Не удалось собрать отчёт", null);
+            TextView message = shText(diagnosticsError.isEmpty() ? "Неизвестная ошибка" : diagnosticsError,
+                    22, 400, SH_INK_SOFT);
+            message.setSingleLine(false);
+            message.setMaxLines(3);
+            LinearLayout.LayoutParams messageLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            messageLp.topMargin = u(12);
+            card.addView(message, messageLp);
+            LinearLayout retry = settingsPill("diag:retry", "Повторить", false, true);
+            retry.setOnClickListener(v -> {
+                startInlineDiagnostics();
+                refreshSettingsGrid("action:diagnostics");
+            });
+            LinearLayout.LayoutParams retryLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, u(60));
+            retryLp.topMargin = u(20);
+            card.addView(retry, retryLp);
+            return card;
+        }
+
+        settingsHeading(card, "Отчёт готов", "ссылка работает, пока отчёт не остановлен");
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.HORIZONTAL);
+        body.setClipChildren(false);
+        FrameLayout qrFrame = new FrameLayout(this);
+        qrFrame.setBackground(new ShellUi.Surface().radius(u(22)).fill(Color.WHITE));
+        qrFrame.setPadding(u(12), u(12), u(12), u(12));
+        ImageView qr = new ImageView(this);
+        qr.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        try {
+            qr.setImageBitmap(createQrBitmap(result.downloadUrl, u(216)));
+        } catch (Exception error) {
+            Log.e("SidiDiagnostics", "QR generation failed", error);
+        }
+        qrFrame.addView(qr, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        body.addView(qrFrame, new LinearLayout.LayoutParams(u(240), u(240)));
+
+        LinearLayout right = new LinearLayout(this);
+        right.setOrientation(LinearLayout.VERTICAL);
+        right.setClipChildren(false);
+        int statusInk = result.fullSystemLog
+                ? (shellDay ? 0xFF138A55 : 0xFF7FF0B4) : (shellDay ? 0xFFB8600F : 0xFFFFC27F);
+        TextView status = shText(result.fullSystemLog ? "Полный лог" : "Частичный лог", 20, 700, statusInk);
+        status.setGravity(Gravity.CENTER);
+        status.setPadding(u(16), 0, u(16), 0);
+        status.setBackground(new ShellUi.Surface().radius(-1f).fill(ShellUi.alpha(statusInk, 0.16f)));
+        right.addView(status, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, u(38)));
+        TextView instruction = shText("Отсканируйте QR-код или откройте ссылку на телефоне и скачайте архив. "
+                        + "Отправьте его в " + TELEGRAM_LOG_URL + ".",
+                22, 400, SH_INK_SOFT);
+        instruction.setSingleLine(false);
+        instruction.setMaxLines(3);
+        instruction.setLineSpacing(0f, 1.12f);
+        LinearLayout.LayoutParams instructionLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        instructionLp.topMargin = u(14);
+        right.addView(instruction, instructionLp);
+        TextView url = shText(result.downloadUrl, 22, 600, SH_INK);
+        url.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        url.setGravity(Gravity.CENTER_VERTICAL);
+        url.setPadding(u(22), 0, u(22), 0);
+        url.setBackground(new ShellUi.Surface().radius(-1f)
+                .fill(shellDay ? SH_GLASS : ShellUi.alpha(0xFFFFFF, 0.07f)).stroke(SH_EDGE, hair()));
+        LinearLayout.LayoutParams urlLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, u(52));
+        urlLp.topMargin = u(14);
+        right.addView(url, urlLp);
+
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        actions.setClipChildren(false);
+        LinearLayout copy = settingsPill("diag:copy", "Скопировать ссылку", false, true);
+        copy.setOnClickListener(v -> {
+            ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            clipboard.setPrimaryClip(ClipData.newPlainText("Сиди и смотри — диагностика", result.downloadUrl));
+            toast("Ссылка скопирована");
+        });
+        actions.addView(copy, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, u(60)));
+        LinearLayout again = settingsPill("diag:again", "Собрать заново", false, false);
+        again.setOnClickListener(v -> {
+            if (activeDiagnosticsResult != null) activeDiagnosticsResult.stop();
+            activeDiagnosticsResult = null;
+            startInlineDiagnostics();
+            refreshSettingsGrid("action:diagnostics");
+        });
+        LinearLayout.LayoutParams againLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, u(60));
+        againLp.leftMargin = u(14);
+        actions.addView(again, againLp);
+        LinearLayout stop = settingsPill("diag:stop", "Остановить", false, false);
+        stop.setOnClickListener(v -> {
+            result.stop();
+            if (activeDiagnosticsResult == result) activeDiagnosticsResult = null;
+            diagnosticsState = DIAGNOSTICS_IDLE;
+            settingsSystemPanel = SYSTEM_PANEL_NONE;
+            refreshSettingsGrid("action:diagnostics");
+        });
+        LinearLayout.LayoutParams stopLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, u(60));
+        stopLp.leftMargin = u(14);
+        actions.addView(stop, stopLp);
+        LinearLayout.LayoutParams actionsLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        actionsLp.topMargin = u(18);
+        right.addView(actions, actionsLp);
+        LinearLayout.LayoutParams rightLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        rightLp.leftMargin = u(32);
+        body.addView(right, rightLp);
+        LinearLayout.LayoutParams bodyLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bodyLp.topMargin = u(20);
+        card.addView(body, bodyLp);
+        return card;
+    }
+
+    private static boolean isSleepPreset(int minutes) {
+        return minutes == 15 || minutes == 30 || minutes == 45 || minutes == 60;
+    }
+
+    private String sleepTimerStatusText() {
+        if (sleepTimerEndsAt <= 0L) return "Выключен";
+        long remaining = Math.max(0L, sleepTimerEndsAt - SystemClock.elapsedRealtime());
+        long minutes = Math.max(1L, (remaining + 59_999L) / 60_000L);
+        return "Осталось " + minutes + " мин";
+    }
+
+    private View sleepTimerPanel() {
+        LinearLayout card = settingsCardBase();
+        TextView[] head = settingsHeading(card, "Таймер сна", sleepTimerStatusText());
+        settingsTimerStatus = head[1];
+        boolean active = sleepTimerEndsAt > 0L;
+        LinearLayout presets = new LinearLayout(this);
+        presets.setOrientation(LinearLayout.HORIZONTAL);
+        presets.setClipChildren(false);
+        int[] options = {15, 30, 45, 60};
+        for (int i = 0; i < options.length; i++) {
+            int minutes = options[i];
+            LinearLayout pill = settingsPill("timer:" + minutes, minutes + " мин",
+                    active && sleepTimerSetMinutes == minutes, false);
+            pill.setOnClickListener(v -> startSleepTimerFromSettings(minutes, "timer:" + minutes));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, u(60));
+            if (i > 0) lp.leftMargin = u(14);
+            presets.addView(pill, lp);
+        }
+        if (active) {
+            LinearLayout off = settingsPill("timer:off", "Отключить", false, false);
+            off.setOnClickListener(v -> {
+                cancelSleepTimer(false);
+                sleepTimerError = "";
+                refreshSettingsGrid("timer:15");
+            });
+            LinearLayout.LayoutParams offLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, u(60));
+            offLp.leftMargin = u(14);
+            presets.addView(off, offLp);
+        }
+        LinearLayout.LayoutParams presetsLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        presetsLp.topMargin = u(22);
+        card.addView(presets, presetsLp);
+
+        LinearLayout custom = new LinearLayout(this);
+        custom.setOrientation(LinearLayout.HORIZONTAL);
+        custom.setGravity(Gravity.CENTER_VERTICAL);
+        custom.setClipChildren(false);
+        custom.addView(shText("Своё время", 22, 600, SH_INK_SOFT));
+        EditText minutesField = settingsField("timer:custom", "1–1440 мин", sleepTimerDraft, true,
+                value -> sleepTimerDraft = value);
+        minutesField.setImeOptions(EditorInfo.IME_ACTION_DONE);
+        LinearLayout.LayoutParams fieldLp = new LinearLayout.LayoutParams(u(240), u(64));
+        fieldLp.leftMargin = u(20);
+        custom.addView(minutesField, fieldLp);
+        LinearLayout start = settingsPill("timer:start", "Запустить", false, true);
+        LinearLayout.LayoutParams startLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, u(64));
+        startLp.leftMargin = u(14);
+        custom.addView(start, startLp);
+        boolean error = !sleepTimerError.isEmpty();
+        TextView note = shText(error ? sleepTimerError
+                        : "По истечении плеер встанет на паузу, вкладка останется открытой. За минуту до конца — предупреждение.",
+                21, error ? 600 : 400, error ? SH_HOT[0] : SH_MUTE);
+        note.setSingleLine(false);
+        note.setMaxLines(2);
+        LinearLayout.LayoutParams noteLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        noteLp.leftMargin = u(24);
+        custom.addView(note, noteLp);
+        LinearLayout.LayoutParams customLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        customLp.topMargin = u(20);
+        card.addView(custom, customLp);
+
+        Runnable submit = () -> {
+            hideKeyboardFor(minutesField);
+            int value;
+            try {
+                value = Integer.parseInt(minutesField.getText().toString().trim());
+            } catch (Throwable ignored) {
+                value = -1;
+            }
+            if (value < 1 || value > 1440) {
+                sleepTimerError = "Введите число от 1 до 1440 минут";
+                refreshSettingsGrid("timer:custom");
+                return;
+            }
+            sleepTimerDraft = "";
+            startSleepTimerFromSettings(value, "timer:start");
+        };
+        start.setOnClickListener(v -> submit.run());
+        minutesField.setOnEditorActionListener((v, actionId, event) -> {
+            if (actionId != EditorInfo.IME_ACTION_DONE) return false;
+            submit.run();
+            return true;
+        });
+        return card;
+    }
+
+    private void startSleepTimerFromSettings(int minutes, String focusTag) {
+        sleepTimerError = "";
+        setSleepTimerMinutes(minutes);
+        refreshSettingsGrid(focusTag);
     }
 
     private LinearLayout.LayoutParams settingsCardButtonParams() {
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(40));
-        params.setMargins(0, 0, 0, dp(5));
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(46));
+        params.setMargins(0, 0, 0, dp(12));
         return params;
-    }
-
-    private TextView settingsSection(String title) {
-        TextView heading = text(title.toUpperCase(Locale.ROOT), 12, ACCENT);
-        heading.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        heading.setLetterSpacing(0.05f);
-        heading.setPadding(dp(4), dp(20), dp(4), dp(8));
-        return heading;
     }
 
     private Button settingsButton(String title, String subtitle) {
@@ -3284,27 +7156,6 @@ public class MainActivity extends Activity {
         button.setPadding(dp(14), 0, dp(14), 0);
         button.setMaxLines(1);
         return button;
-    }
-
-    private LinearLayout settingsGridRow() {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        return row;
-    }
-
-    private LinearLayout.LayoutParams settingsGridButtonParams(boolean first) {
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(42), 1f);
-        if (first) params.setMargins(0, 0, dp(4), 0);
-        else params.setMargins(dp(4), 0, 0, 0);
-        return params;
-    }
-
-    private LinearLayout.LayoutParams settingsGridRowParams() {
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(42));
-        params.setMargins(0, 0, 0, dp(6));
-        return params;
     }
 
     private String playerUrlFor(MovieRecord record) {
@@ -3420,7 +7271,9 @@ public class MainActivity extends Activity {
         }
         adRemovalMode = true;
         adPickerPromptOpen = false;
-        if (tab.adPickerButton != null) tab.adPickerButton.setText("Отмена");
+        if (tab.adPickerButton != null) {
+            tab.adPickerButton.setText(pendingPermanentAdRule ? "Неотключ.…" : "Режим…");
+        }
         // 13.14: no full-screen bm0 overlay (broke Play). Localized hit-catchers over ad candidates.
         activateAdPickerRuntime(tab.webView, "mode-start");
         autoHideKnownAdPopups(tab.webView, "mode-start");
@@ -3473,6 +7326,7 @@ public class MainActivity extends Activity {
     private void stopAdRemovalMode(BrowserTab tab, boolean notify) {
         adRemovalMode = false;
         adPickerPromptOpen = false;
+        pendingPermanentAdRule = false;
         handler.removeCallbacks(adPickerPollRunnable);
         for (BrowserTab t : tabs) {
             if (t.adPickerButton != null) t.adPickerButton.setText("Убрать рекламу");
@@ -3591,8 +7445,13 @@ public class MainActivity extends Activity {
         if (web == null) return;
         ensureAlwaysOnAdPoll();
         String js = "(function(){try{" +
-                "function playerUrl(u){u=String(u||'').toLowerCase();return /stravers\\.live|bulkikim|villybizy|alloha|kodik|voidboost|videocdn|collaps|hdvb|nextembed\\.ws|shortener2\\.link|videotoday\\.site|obrut\\.show/.test(u);}" +
-                "function adUrl(u){u=String(u||'').toLowerCase();return /moviead55|buzzoola|video-mech|vqserve|traffaret|adriver|betweendigital|prestreamnos|ussp\\.io|showjet|skcrtxr|adlook|bidster|moe\\.video|alloviewroll|kinoad\\.click|ufouxbwn|wily-adv|cinemalook/.test(u);}" +
+                "var hidden=0;function hideBox(e){if(!e||e.getAttribute('data-sidi-known-ad'))return;try{if(e.classList&&e.classList.contains('allplay__video'))return;if(e.querySelector&&e.querySelector('video.allplay__video'))return;e.setAttribute('data-sidi-known-ad','1');e.style.setProperty('display','none','important');e.style.setProperty('visibility','hidden','important');e.style.setProperty('pointer-events','none','important');hidden++;}catch(x){}}" +
+                "['iframe[src*=\"aj2635\"]','iframe[src*=\"moviead55\"]','iframe[src*=\"buzzoola\"]','iframe[src*=\"atddmn\"]','iframe[src*=\"alloviewroll\"]','.rmp-ad-container','.rmp-ad-overlay','.rmp-vast-container','.rmp-vpaid-container','#movie_video','div.topAdPad','#tgWrapper'].forEach(function(q){try{document.querySelectorAll(q).forEach(hideBox);}catch(x){}});" +
+                "return hidden;}catch(e){return -1;}})();";
+        // The full-document sweep used to follow this return and was parsed on every poll.
+        // Keep its markers in source; do not evaluate them.
+        if (retiredDomSweepMarkers == null) retiredDomSweepMarkers = "function playerUrl(u){u=String(u||'').toLowerCase();return /stravers\\.live|bulkikim|villybizy|alloha|kodik|voidboost|videocdn|collaps|hdvb|nextembed\\.ws|shortener2\\.link|videotoday\\.site|obrut\\.show/.test(u);}" +
+                "function adUrl(u){u=String(u||'').toLowerCase();return /moviead55|buzzoola|video-mech|vqserve|traffaret|adriver|betweendigital|prestreamnos|ussp\\.io|showjet|skcrtxr|adlook|bidster|moe\\.video|alloviewroll|kinoad\\.click|ufouxbwn|wily-adv|cinemalook|aj2635/.test(u);}" +
                 "function isPlayerIframe(e){try{if(!e||String(e.tagName||'').toLowerCase()!=='iframe')return false;return playerUrl(e.src||e.getAttribute('src')||'');}catch(x){return false;}}" +
                 "function isKinoboxShell(e){try{if(!e||!e.matches)return false;return e.matches('.kinobox,.kinobox__iframeWrapper,.kinobox_iframe_container,.kinobox_loader,[class*=\\\"kinobox\\\"],[class*=\\\"kbt_\\\"],[class*=\\\"allplay\\\"]');}catch(x){return false;}}" +
                 "function protectedPlayer(e){try{if(!e)return true;if(isPlayerIframe(e))return true;if(isKinoboxShell(e))return true;var tx=String(e.textContent||'');if(/Продолжить просмотр|Вы остановились/.test(tx)&&tx.length<400)return true;var t=String(e.tagName||'').toLowerCase();if(t==='video'||t==='audio'){var p=e.parentElement;if(p&&(isKinoboxShell(p)||(p.closest&&p.closest('.kinobox,.kinobox_iframe_container'))))return true;}}catch(x){}return false;}" +
@@ -3616,6 +7475,7 @@ public class MainActivity extends Activity {
                 ".observe(document.documentElement||document,{childList:true,subtree:true,attributes:true,attributeFilter:['style','class','id']});" +
                 "try{if(!window.__sidiAutoAdTick1321){window.__sidiAutoAdTick1321=setInterval(function(){try{sweep();}catch(z){}},550);}}catch(z){}}" +
                 "return n;}catch(e){return -1;}})();";
+        if (retiredDomSweepMarkers == null) return;
         try {
             final String why = reason == null ? "" : reason;
             web.evaluateJavascript(js, value -> Log.i("SidiAdBlock", "AUTO_AD_HIDDEN reason=" + why + " count=" + value));
@@ -3623,8 +7483,9 @@ public class MainActivity extends Activity {
     }
 
     private void ensureAlwaysOnAdPoll() {
-        handler.removeCallbacks(alwaysOnAdPollRunnable);
-        handler.postDelayed(alwaysOnAdPollRunnable, 650L);
+        if (alwaysOnAdPollArmed) return;
+        alwaysOnAdPollArmed = true;
+        handler.post(alwaysOnAdPollRunnable);
     }
 
     private void restorePlayerViewport(WebView web) {
@@ -3758,15 +7619,31 @@ public class MainActivity extends Activity {
                 if (ownerTab.webView != ownerWeb || index < 0 || index > 50) return;
                 MovieRecord record = store.get(ownerTab.key);
                 if (record == null) return;
-                String clean = label == null ? "" : label.replace('\n', ' ').replace('\r', ' ').trim();
-                if (clean.length() > 120) clean = clean.substring(0, 120);
-                record.playerIndex = index;
-                if (!clean.isEmpty()) record.playerLabel = clean;
                 ownerTab.lastManualPlayerChoiceAt = SystemClock.elapsedRealtime();
                 ownerTab.playerChoiceRestoredGeneration = ownerTab.playerLoadGeneration;
-                store.update(record);
+                if (applyAutoPlayer(record, index, label, "")) {
+                    store.update(record);
+                    refreshPlayerToolbar(ownerTab);
+                    if (activeTab == null) refreshHome();
+                }
                 Log.i("SidiPlayerChoice", "PLAYER_CHOICE_SAVED key=" + ownerTab.key
-                        + " index=" + index + " label=" + clean);
+                        + " index=" + index + " label=" + record.autoPlayerLabel);
+            });
+        }
+
+        @JavascriptInterface
+        public void observe(int index, String label, String iframeSrc) {
+            runOnUiThread(() -> {
+                if (ownerTab.webView != ownerWeb) return;
+                MovieRecord record = store.get(ownerTab.key);
+                if (record == null) return;
+                if (applyAutoPlayer(record, index, label, iframeSrc)) {
+                    store.update(record);
+                    refreshPlayerToolbar(ownerTab);
+                    if (activeTab == null) refreshHome();
+                    Log.i("SidiPlayerChoice", "PLAYER_CHOICE_OBSERVED key=" + ownerTab.key
+                            + " index=" + record.autoPlayerIndex + " label=" + record.autoPlayerLabel);
+                }
             });
         }
     }
@@ -3839,10 +7716,15 @@ public class MainActivity extends Activity {
                         })
                         .setPositiveButton("Удалить", (d, which) -> {
                             try {
-                                AdRemovalStore.Rule saved = adRemovalStore.add(host, selector, tag, href, text);
+                                boolean permanent = pendingPermanentAdRule;
+                                AdRemovalStore.Rule saved = permanent
+                                        ? adRemovalStore.addPermanent(host, selector, tag, href, text)
+                                        : adRemovalStore.add(host, selector, tag, href, text);
+                                pendingPermanentAdRule = false;
                                 Log.i("SidiAdPicker", "MANUAL_AD_RULE_ADDED host=" + saved.host
                                         + " selector=" + saved.selector + " tag=" + saved.tag
                                         + " href=" + saved.href
+                                        + " permanent=" + saved.permanent
                                         + " text=" + (saved.text == null ? "" : saved.text.replace('\n', ' ').replace('\r', ' ')));
                                 adPickerDecisions.put(token, 1);
                                 handler.postDelayed(() -> adPickerDecisions.remove(token), 30000L);
@@ -3850,7 +7732,9 @@ public class MainActivity extends Activity {
                                 injectPlayerSafeLayout(ownerWeb);
                                 restorePlayerViewport(ownerWeb);
                                 autoHideKnownAdPopups(ownerWeb, "after-manual");
-                                toast("Реклама скрыта. Режим выбора остаётся включён");
+                                toast(permanent
+                                        ? "Неотключаемое правило сохранено"
+                                        : "Реклама скрыта. Режим выбора остаётся включён");
                             } catch (Throwable error) {
                                 Log.e("SidiAdPicker", "MANUAL_AD_RULE_SAVE_FAILED", error);
                                 adPickerDecisions.put(token, -1);
@@ -3884,6 +7768,58 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void deferred(String reason) {
             Log.i("SidiAdPicker", "PICKER_DEFER_TO_FRAME reason=" + reason);
+        }
+
+        /** Playhead of video.allplay__video inside the Stravers frame. Not the Kinobox page. */
+        @JavascriptInterface
+        public void playhead(String positionRaw, String durationRaw) {
+            if (ownerTab.webView != ownerWeb) return;
+            long position = parsePlayhead(positionRaw);
+            long duration = parsePlayhead(durationRaw);
+            runOnUiThread(() -> {
+                if (ownerTab.webView != ownerWeb) return;
+                savePlayhead(ownerTab, position, duration);
+            });
+        }
+
+        /** Live Allplay translation/season/episode, or iframe.src fallback. Never overwrites notes. */
+        @JavascriptInterface
+        public void choice(String translation, String seasonRaw, String episodeRaw, String source) {
+            if (ownerTab.webView != ownerWeb) return;
+            final boolean live = source == null || !"src".equals(source);
+            final String voice = translation;
+            final int seasonIn = (int) parsePlayhead(seasonRaw);
+            final int episodeIn = (int) parsePlayhead(episodeRaw);
+            runOnUiThread(() -> {
+                if (ownerTab.webView != ownerWeb) return;
+                MovieRecord record = store.get(ownerTab.key);
+                if (record == null) return;
+                int season = seasonIn;
+                int episode = episodeIn;
+                if (live && (season > 0 || episode > 0)
+                        && (season != record.autoSeason || episode != record.autoEpisode)) {
+                    if (ownerTab.pendingAutoSeason != season || ownerTab.pendingAutoEpisode != episode) {
+                        ownerTab.pendingAutoSeason = season;
+                        ownerTab.pendingAutoEpisode = episode;
+                        ownerTab.pendingAutoHits = 1;
+                        season = record.autoSeason;
+                        episode = record.autoEpisode;
+                    } else if (++ownerTab.pendingAutoHits < 2) {
+                        season = record.autoSeason;
+                        episode = record.autoEpisode;
+                    }
+                }
+                if (applyAutoVoiceEpisode(record, voice, season, episode, live)) {
+                    store.update(record);
+                    refreshPlayerToolbar(ownerTab);
+                    if (activeTab == null) refreshHome();
+                    Log.i("SidiPlayhead", "choice key=" + record.key
+                            + " source=" + (live ? "live" : "src")
+                            + " translation=" + record.autoTranslation
+                            + " season=" + record.autoSeason
+                            + " episode=" + record.autoEpisode);
+                }
+            });
         }
 
         /**
@@ -3931,10 +7867,14 @@ public class MainActivity extends Activity {
                         .setNegativeButton("Отмена", (d, which) -> { })
                         .setPositiveButton("Удалить", (d, which) -> {
                             try {
-                                AdRemovalStore.Rule saved = adRemovalStore.add(
-                                        pageHostFinal, selector, "iframe", "", "");
+                                boolean permanent = pendingPermanentAdRule;
+                                AdRemovalStore.Rule saved = permanent
+                                        ? adRemovalStore.addPermanent(pageHostFinal, selector, "iframe", "", "")
+                                        : adRemovalStore.add(pageHostFinal, selector, "iframe", "", "");
+                                pendingPermanentAdRule = false;
                                 Log.i("SidiAdPicker", "MANUAL_AD_RULE_ADDED host=" + saved.host
                                         + " selector=" + saved.selector + " tag=" + saved.tag
+                                        + " permanent=" + saved.permanent
                                         + " href= text= via=ad-frame-block frameHost=" + frameHostFinal);
                                 hideParentAdIframes(ownerWeb, needleFinal, saved.id);
                                 applySavedAdRules(ownerWeb);
@@ -4019,26 +7959,87 @@ public class MainActivity extends Activity {
         }, 5000L);
     }
 
+    private void showAdRemovalMenu(BrowserTab tab) {
+        if (tab == null || tab.webView == null) {
+            toast("Сначала откройте фильм или сериал");
+            return;
+        }
+        if (adRemovalMode) {
+            String[] stopChoices = {
+                    "Продолжить выбор объекта",
+                    "Выключить режим",
+                    "Отменить последнее удаление"
+            };
+            new AlertDialog.Builder(this)
+                    .setTitle("Убрать рекламу")
+                    .setItems(stopChoices, (d, which) -> {
+                        if (which == 1) stopAdRemovalMode(tab, true);
+                        else if (which == 2) undoManualAdRemoval();
+                    })
+                    .setNegativeButton("Закрыть", null)
+                    .show();
+            return;
+        }
+        String[] choices = {
+                "Удалить объект",
+                "Отметить неотключаемый",
+                "Отменить последнее удаление"
+        };
+        new AlertDialog.Builder(this)
+                .setTitle("Убрать рекламу")
+                .setItems(choices, (d, which) -> {
+                    if (which == 0) {
+                        pendingPermanentAdRule = false;
+                        startAdRemovalMode(tab);
+                    } else if (which == 1) {
+                        pendingPermanentAdRule = true;
+                        startAdRemovalMode(tab);
+                        toast("Следующий выбор сохранится как неотключаемый");
+                    } else {
+                        undoManualAdRemoval();
+                    }
+                })
+                .setNegativeButton("Закрыть", null)
+                .show();
+    }
+
     private void undoManualAdRemoval() {
         if (adRemovalStore == null) return;
         AdRemovalStore.Rule removed = adRemovalStore.undoLast();
         if (removed == null) {
-            toast("Нет сохранённых удалений");
+            toast("Нет удалений для отмены (семена и неотключаемые не снимаются)");
             return;
         }
-        String ruleSelector = "[data-sidi-manual-rule=\"" + removed.id + "\"]";
-        String restore = "(function(){try{document.querySelectorAll(" + JSONObject.quote(ruleSelector) + ").forEach(function(e){e.style.removeProperty('display');e.removeAttribute('data-sidi-manual-hidden');e.removeAttribute('data-sidi-manual-rule');});}catch(x){}})();";
+        // 13.24: also strip CSS from __sidi_manual_css_1310 — 13.23 left sheet rules in place.
+        String restore = "(function(){try{" +
+                "var id=" + JSONObject.quote(removed.id) + ";" +
+                "var sel=" + JSONObject.quote(removed.selector) + ";" +
+                "function unhide(e){try{e.style.removeProperty('display');e.style.removeProperty('visibility');" +
+                "e.style.removeProperty('pointer-events');e.style.removeProperty('opacity');" +
+                "e.removeAttribute('data-sidi-manual-hidden');e.removeAttribute('data-sidi-manual-rule');" +
+                "e.removeAttribute('hidden');}catch(x){}}" +
+                "try{document.querySelectorAll('[data-sidi-manual-rule=\"'+id+'\"]').forEach(unhide);}catch(x){}" +
+                "try{if(sel)document.querySelectorAll(sel).forEach(unhide);}catch(x){}" +
+                "try{var st=document.getElementById('__sidi_manual_css_1310');if(st&&st.sheet){" +
+                "for(var i=st.sheet.cssRules.length-1;i>=0;i--){try{var r=st.sheet.cssRules[i];" +
+                "var t=String(r.selectorText||'');if(t===sel||t.indexOf(sel)>=0)st.sheet.deleteRule(i);" +
+                "}catch(z){}}}}catch(x){}" +
+                "return true;}catch(e){return false;}})();";
         for (BrowserTab tab : tabs) {
             if (tab.webView == null || tab.webView.getUrl() == null) continue;
             try {
                 String host = Uri.parse(tab.webView.getUrl()).getHost();
                 String normalized = host == null ? "" : host.toLowerCase(Locale.US).replaceFirst("^www\\.", "");
-                if (removed.host.equals(normalized)) tab.webView.evaluateJavascript(restore, null);
+                if (removed.host.equals(normalized)) {
+                    tab.webView.evaluateJavascript(restore, value ->
+                            Log.i("SidiAdPicker", "MANUAL_AD_UNDO_DOM id=" + removed.id + " result=" + value));
+                }
             } catch (Throwable ignored) {
             }
         }
         Log.i("SidiAdPicker", "MANUAL_AD_RULE_REMOVED host=" + removed.host
-                + " selector=" + removed.selector + " id=" + removed.id);
+                + " selector=" + removed.selector + " id=" + removed.id
+                + " permanent=" + removed.permanent + " seeded=" + removed.seeded);
         toast("Последнее удаление отменено");
     }
 
@@ -4171,25 +8172,203 @@ public class MainActivity extends Activity {
         return "13.8";
     }
 
-    private void showThemeDialog() {
-        String[] labels = {"День", "Ночь", "Системный"};
-        String[] values = {"day", "night", "system"};
-        String current = getThemeMode();
-        int selected = "day".equals(current) ? 0 : ("night".equals(current) ? 1 : 2);
+    private String listDensityLabel() {
+        if ("dense".equals(listDensity)) return "плотный";
+        if ("comfortable".equals(listDensity)) return "свободный";
+        return "обычный";
+    }
+
+    private String accentStrengthLabel() {
+        if (accentStrength <= 0) return "мягкий";
+        if (accentStrength >= 2) return "яркий";
+        return "обычный";
+    }
+
+    private JSONObject buildSettingsExportJson(boolean full) throws Exception {
+        JSONObject root = new JSONObject();
+        root.put("kind", "sidi-settings");
+        root.put("version", 1);
+        root.put("app", shortAppVersion());
+        JSONObject appearance = new JSONObject();
+        appearance.put("theme", getThemeMode());
+        appearance.put("textScale", uiTextScale);
+        appearance.put("buttonScale", uiButtonScale);
+        appearance.put("listDensity", listDensity);
+        appearance.put("reduceMotion", reduceMotion);
+        appearance.put("accentStrength", accentStrength);
+        appearance.put("homeFavorites", isHomeFavoritesEnabled());
+        appearance.put("homeHistory", isHomeHistoryEnabled());
+        root.put("appearance", appearance);
+        JSONObject player = new JSONObject();
+        player.put("rememberVoice", isRememberVoiceEnabled());
+        player.put("activePlayerRule", playerUrlRules == null ? "" : playerUrlRules.activeRuleId());
+        root.put("player", player);
+        if (full && adRemovalStore != null) {
+            root.put("adRules", adRemovalStore.exportRules(false));
+            root.put("mode", "full");
+        } else {
+            root.put("mode", "compact");
+        }
+        return root;
+    }
+
+    private void applySettingsImportJson(JSONObject root) throws Exception {
+        if (root == null || !"sidi-settings".equals(root.optString("kind", ""))) {
+            throw new IllegalArgumentException("Это не QR настроек «Сиди и смотри»");
+        }
+        JSONObject appearance = root.optJSONObject("appearance");
+        android.content.SharedPreferences.Editor edit = uiPrefs().edit();
+        if (appearance != null) {
+            if (appearance.has("theme")) edit.putString(KEY_THEME_MODE, appearance.optString("theme", "night"));
+            if (appearance.has("textScale")) edit.putFloat(KEY_TEXT_SCALE,
+                    clampFloat((float) appearance.optDouble("textScale", 1.0), 0.85f, 1.35f));
+            if (appearance.has("buttonScale")) edit.putFloat(KEY_BUTTON_SCALE,
+                    clampFloat((float) appearance.optDouble("buttonScale", 1.0), 0.85f, 1.35f));
+            if (appearance.has("listDensity")) edit.putString(KEY_LIST_DENSITY,
+                    appearance.optString("listDensity", "normal"));
+            if (appearance.has("reduceMotion")) edit.putBoolean(KEY_REDUCE_MOTION,
+                    appearance.optBoolean("reduceMotion", false));
+            if (appearance.has("accentStrength")) edit.putInt(KEY_ACCENT_STRENGTH,
+                    appearance.optInt("accentStrength", 1));
+            if (appearance.has("homeFavorites")) edit.putBoolean(KEY_HOME_FAVORITES,
+                    appearance.optBoolean("homeFavorites", true));
+            if (appearance.has("homeHistory")) edit.putBoolean(KEY_HOME_HISTORY,
+                    appearance.optBoolean("homeHistory", true));
+        }
+        JSONObject player = root.optJSONObject("player");
+        if (player != null) {
+            if (player.has("rememberVoice")) edit.putBoolean(KEY_REMEMBER_VOICE,
+                    player.optBoolean("rememberVoice", true));
+            String ruleId = player.optString("activePlayerRule", "");
+            if (playerUrlRules != null && ruleId != null) playerUrlRules.setActiveRule(ruleId);
+        }
+        edit.apply();
+        JSONArray adRules = root.optJSONArray("adRules");
+        if (adRules != null && adRemovalStore != null) {
+            int n = adRemovalStore.importRules(adRules);
+            Log.i("SidiSettings", "SETTINGS_IMPORT_AD_RULES count=" + n);
+        }
+        loadUiShellPrefs();
+        applyThemePalette();
+    }
+
+    private void showSettingsQrExportDialog() {
+        String[] modes = {"Компактный (оформление + плеер)", "Полный (+ правила рекламы)"};
         new AlertDialog.Builder(this)
-                .setTitle("Режим оформления")
-                .setSingleChoiceItems(labels, selected, (dialog, which) -> {
-                    dialog.dismiss();
-                    setThemeMode(values[which]);
-                })
+                .setTitle("Экспорт QR настроек")
+                .setItems(modes, (d, which) -> showSettingsQrBitmap(which == 1))
                 .setNegativeButton("Отмена", null)
                 .show();
+    }
+
+    private void showSettingsQrBitmap(boolean full) {
+        try {
+            JSONObject root = buildSettingsExportJson(full);
+            String payload = SETTINGS_QR_PREFIX + buildQrPayload(root.toString()).substring("SIDI1:".length());
+            // Prefer SIDISET1: + compressed body; fall back to raw JSON if QR too large.
+            Bitmap bitmap;
+            try {
+                bitmap = createQrBitmap(payload, 720);
+            } catch (Throwable tooBig) {
+                if (full) {
+                    toast("Полный набор не влез в QR — пробую компактный");
+                    showSettingsQrBitmap(false);
+                    return;
+                }
+                payload = SETTINGS_QR_PREFIX + Base64.encodeToString(
+                        root.toString().getBytes(StandardCharsets.UTF_8),
+                        Base64.URL_SAFE | Base64.NO_WRAP | Base64.NO_PADDING);
+                bitmap = createQrBitmap(payload, 720);
+            }
+            ImageView image = new ImageView(this);
+            image.setImageBitmap(bitmap);
+            image.setAdjustViewBounds(true);
+            image.setPadding(dp(16), dp(8), dp(16), dp(8));
+            TextView info = text(full
+                    ? "Полный QR: оформление, плеер, флаги главной и правила ad-block."
+                    : "Компактный QR: оформление, плеер и флаги главной.", 13, MUTED);
+            info.setPadding(dp(16), 0, dp(16), dp(8));
+            LinearLayout box = new LinearLayout(this);
+            box.setOrientation(LinearLayout.VERTICAL);
+            box.addView(info);
+            box.addView(image, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            new AlertDialog.Builder(this)
+                    .setTitle("QR настроек")
+                    .setView(box)
+                    .setPositiveButton("Готово", null)
+                    .show();
+        } catch (Throwable error) {
+            Log.e("SidiSettings", "SETTINGS_QR_EXPORT_FAILED", error);
+            toast("Не удалось создать QR: слишком много данных или ошибка кодирования");
+        }
+    }
+
+    private void showSettingsQrImportDialog() {
+        if (!getPackageManager().hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)) {
+            EditText input = new EditText(this);
+            input.setHint("Вставьте строку SIDISET1:…");
+            input.setSingleLine(false);
+            input.setMinLines(3);
+            input.setPadding(dp(18), dp(8), dp(18), dp(8));
+            new AlertDialog.Builder(this)
+                    .setTitle("Импорт QR настроек")
+                    .setView(input)
+                    .setNegativeButton("Отмена", null)
+                    .setPositiveButton("Импорт", (d, w) -> confirmImportSettingsPayload(input.getText().toString()))
+                    .show();
+            return;
+        }
+        pendingSettingsQrImport = "await";
+        startQrScanner();
+    }
+
+    private void confirmImportSettingsPayload(String raw) {
+        try {
+            JSONObject root = decodeSettingsQrPayload(raw);
+            new AlertDialog.Builder(this)
+                    .setTitle("Импортировать настройки?")
+                    .setMessage("Будут заменены тема, масштабы, флаги главной, «помнить озвучку»"
+                            + ("full".equals(root.optString("mode")) ? " и правила ad-block." : "."))
+                    .setNegativeButton("Отмена", null)
+                    .setPositiveButton("Импорт", (d, which) -> {
+                        try {
+                            applySettingsImportJson(root);
+                            toast("Настройки импортированы");
+                            recreate();
+                        } catch (Throwable error) {
+                            Log.e("SidiSettings", "SETTINGS_IMPORT_APPLY_FAILED", error);
+                            toast("Не удалось применить настройки");
+                        }
+                    })
+                    .show();
+        } catch (Throwable error) {
+            Log.e("SidiSettings", "SETTINGS_IMPORT_DECODE_FAILED", error);
+            toast("Неверный QR настроек");
+        }
+    }
+
+    private JSONObject decodeSettingsQrPayload(String value) throws Exception {
+        String trimmed = value == null ? "" : value.trim();
+        if (trimmed.startsWith(SETTINGS_QR_PREFIX)) {
+            String body = trimmed.substring(SETTINGS_QR_PREFIX.length());
+            try {
+                String json = decodeQrPayload("SIDI1:" + body);
+                return new JSONObject(json);
+            } catch (Throwable ignored) {
+                byte[] raw = Base64.decode(body, Base64.URL_SAFE | Base64.NO_WRAP | Base64.NO_PADDING);
+                return new JSONObject(new String(raw, StandardCharsets.UTF_8));
+            }
+        }
+        if (trimmed.startsWith("{")) return new JSONObject(trimmed);
+        String json = decodeQrPayload(trimmed);
+        return new JSONObject(json);
     }
 
     private void confirmClearHistory() {
         new AlertDialog.Builder(this)
                 .setTitle("Очистить историю?")
-                .setMessage("Будет удалён список недавних просмотров. Избранное и заметки останутся.")
+                .setMessage("Будет удалён список недавних просмотров. «Хочу посмотреть» и заметки останутся.")
                 .setNegativeButton("Отмена", null)
                 .setPositiveButton("Очистить", (dialog, which) -> {
                     int count = store.clearHistory();
@@ -4201,14 +8380,14 @@ public class MainActivity extends Activity {
 
     private void confirmClearFavorites() {
         new AlertDialog.Builder(this)
-                .setTitle("Очистить избранное?")
-                .setMessage("Отметка избранного будет снята со всех фильмов.")
+                .setTitle("Очистить «Хочу посмотреть»?")
+                .setMessage("Отметка «Хочу посмотреть» будет снята со всех фильмов.")
                 .setNegativeButton("Отмена", null)
                 .setPositiveButton("Очистить", (dialog, which) -> {
                     int count = store.clearFavorites();
                     refreshHome();
                     refreshPlayerToolbars();
-                    toast("Удалено из избранного: " + count);
+                    toast("Убрано из «Хочу посмотреть»: " + count);
                 })
                 .show();
     }
@@ -4350,6 +8529,14 @@ public class MainActivity extends Activity {
             toast("Введите ссылку или отсканируйте QR");
             return;
         }
+        if ("await".equals(pendingSettingsQrImport)
+                || input.startsWith(SETTINGS_QR_PREFIX)
+                || (input.startsWith("{") && input.contains("sidi-settings"))) {
+            pendingSettingsQrImport = null;
+            confirmImportSettingsPayload(input);
+            if (parentDialog != null) parentDialog.dismiss();
+            return;
+        }
         if (!input.startsWith("http://") && !input.startsWith("https://")) {
             try {
                 importBackupValue(input);
@@ -4430,7 +8617,7 @@ public class MainActivity extends Activity {
         int qrSize = dp(compact ? 260 : 320);
         box.addView(qrImage, new LinearLayout.LayoutParams(qrSize, qrSize));
 
-        TextView info = text("QR содержит резервную копию истории, избранного, заметок и прогресса.", 13, MUTED);
+        TextView info = text("QR содержит резервную копию истории, «Хочу посмотреть», заметок и прогресса.", 13, MUTED);
         info.setGravity(Gravity.CENTER);
         info.setPadding(0, dp(12), 0, 0);
         box.addView(info, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -4567,8 +8754,7 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(22)));
         TextView instruction = text(
                 "По этому QR-коду или ссылке можно скачать архив на телефон. " +
-                        "После этого архив нужно отправить на почту " +
-                        "freemoviesforfreepeople@proton.me или в Telegram разработчику.",
+                        "Отправьте его в " + TELEGRAM_LOG_URL + ".",
                 12, TEXT);
         instruction.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         instruction.setLineSpacing(0, 1.08f);
@@ -4606,17 +8792,23 @@ public class MainActivity extends Activity {
         dialog.show();
     }
 
+    private void openTelegram() {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(TELEGRAM_URL)));
+        } catch (Throwable error) {
+            toast("Не удалось открыть Telegram");
+        }
+    }
+
     private void sendDiagnosticsByEmail(DiagnosticsManager.Result result) {
         try {
             Uri attachment = FileProvider.getUriForFile(
                     this, getPackageName() + ".fileprovider", result.zipFile);
             Intent email = new Intent(Intent.ACTION_SEND);
             email.setType("application/zip");
-            email.putExtra(Intent.EXTRA_EMAIL,
-                    new String[]{"freemoviesforfreepeople@proton.me"});
             email.putExtra(Intent.EXTRA_SUBJECT,
                     "Сиди и смотри — лог версии " + shortAppVersion());
-            email.putExtra(Intent.EXTRA_TEXT, "Диагностический лог приложения.");
+            email.putExtra(Intent.EXTRA_TEXT, "Диагностический лог. " + TELEGRAM_LOG_URL);
             email.putExtra(Intent.EXTRA_STREAM, attachment);
             email.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
             startActivity(Intent.createChooser(email, "Отправить лог"));
@@ -4698,16 +8890,31 @@ public class MainActivity extends Activity {
     private void refreshPlayerToolbar(BrowserTab tab) {
         MovieRecord record = store.get(tab.key);
         if (record == null) return;
-        if (tab.toolbarTitle != null) {
-            String progress = record.progressLabel();
-            boolean controlsVisible = tab.controlsGroup != null
-                    && tab.controlsGroup.getVisibility() == View.VISIBLE;
-            tab.toolbarTitle.setText(controlsVisible || progress.isEmpty()
-                    ? record.title : record.title + "  ·  " + progress);
+        if (tab.toolbarTitle != null) tab.toolbarTitle.setText(displayTitle(record));
+        if (tab.toolbarMeta != null) tab.toolbarMeta.setText(playerMetaLine(record));
+        if (tab.toolbarChoice != null) {
+            String line = record.lastChoiceLine();
+            tab.toolbarChoice.setText(line);
+            tab.toolbarChoice.setContentDescription(line);
+            Log.i("SidiPlayerChoice", "TOOLBAR_CHOICE key=" + record.key
+                    + " line=" + (line.isEmpty() ? "(empty)" : line)
+                    + " last=" + record.hasLastWatched()
+                    + " notes=" + record.notesPlayerWins() + "/"
+                    + record.notesTranslationWins() + "/" + record.notesEpisodeWins()
+                    + " auto=" + record.autoPlayerLabel + "/" + record.autoTranslation
+                    + "/s" + record.autoSeason + "e" + record.autoEpisode);
         }
         if (tab.favoriteButton != null) {
-            tab.favoriteButton.setCompoundDrawablesWithIntrinsicBounds(
-                    record.favorite ? R.drawable.ic_star_filled : R.drawable.ic_star_outline, 0, 0, 0);
+            tab.favoriteButton.setImageResource(R.drawable.ic_v2_heart);
+            setShellChromeTint(tab.favoriteButton, record.favorite ? SH_HOT[0] : SH_INK);
+            tab.favoriteButton.setContentDescription(record.favorite
+                    ? "Убрать из «Хочу посмотреть»" : "Хочу посмотреть");
+        }
+        if (tab.adPickerButton != null && !adRemovalMode && !pendingPermanentAdRule) {
+            tab.adPickerButton.setText(phonePortraitUi() ? "Реклама" : "Убрать рекламу");
+        }
+        if (tab.sleepTimerButton != null) {
+            setShellChromeTint(tab.sleepTimerButton, sleepTimerEndsAt > 0L ? SH_HOT[0] : SH_INK);
         }
     }
 
@@ -4745,10 +8952,23 @@ public class MainActivity extends Activity {
                 autoHideKnownAdPopups(tab.webView, "fullscreen-" + fullscreen);
                 if (adRemovalMode) activateAdPickerRuntime(tab.webView, "fullscreen-" + fullscreen);
                 if (!fullscreen) {
+                    if (phonePlayerSurface()) {
+                        try {
+                            tab.webView.evaluateJavascript(
+                                    "window.__sidiForceRelayout1413=true;", null);
+                        } catch (Throwable ignored) {
+                        }
+                    }
                     injectPlayerSafeLayout(tab.webView);
                     restorePlayerViewport(tab.webView);
                 }
+                focusPlayerInput();
+                focusPlayerFrame(tab.webView);
             });
+        }
+        if (!fullscreen && phoneUiRebuildPending) {
+            phoneUiRebuildPending = false;
+            handler.post(this::rebuildPhoneShell);
         }
         if (!fullscreen) handler.postDelayed(this::enableImmersiveMode, 120L);
     }
@@ -4818,9 +9038,18 @@ public class MainActivity extends Activity {
         return "Таймер сна: " + minutes + " мин";
     }
 
+    private void openSleepTimerInSettings() {
+        String focus = "timer:15";
+        if (sleepTimerEndsAt > 0L && isSleepPreset(sleepTimerSetMinutes)) {
+            focus = "timer:" + sleepTimerSetMinutes;
+        }
+        showSettingsDialog(3, focus, SYSTEM_PANEL_TIMER);
+    }
+
     private void showSleepTimerDialog() {
         String[] choices = {"15 минут", "30 минут", "45 минут", "60 минут",
-                "Указать время…", "Отключить таймер"};
+                "Указать время…", "Отключить таймер",
+                "Сейчас: пауза WebView (по умолчанию при срабатывании)"};
         new AlertDialog.Builder(this)
                 .setTitle("Таймер сна")
                 .setItems(choices, (dialog, which) -> {
@@ -4829,7 +9058,19 @@ public class MainActivity extends Activity {
                     else if (which == 2) setSleepTimerMinutes(45);
                     else if (which == 3) setSleepTimerMinutes(60);
                     else if (which == 4) showCustomSleepTimerDialog();
-                    else cancelSleepTimer(true);
+                    else if (which == 5) cancelSleepTimer(true);
+                    else {
+                        // Explicit: expire → pause WebView; also offer go-home now.
+                        new AlertDialog.Builder(this)
+                                .setTitle("Действие таймера")
+                                .setMessage("По истечении: пауза WebView + тост.\nСейчас можно сразу вернуться на главную.")
+                                .setPositiveButton("На главную", (d, w) -> {
+                                    cancelSleepTimer(false);
+                                    showSearch();
+                                })
+                                .setNegativeButton("Закрыть", null)
+                                .show();
+                    }
                 })
                 .setNegativeButton("Отмена", null)
                 .show();
@@ -4862,6 +9103,7 @@ public class MainActivity extends Activity {
     }
 
     private void setSleepTimerMinutes(int minutes) {
+        sleepTimerSetMinutes = minutes;
         sleepTimerEndsAt = SystemClock.elapsedRealtime() + minutes * 60_000L;
         sleepTimerWarningShown = false;
         handler.removeCallbacks(sleepTimerTicker);
@@ -4886,6 +9128,10 @@ public class MainActivity extends Activity {
                 .show();
     }
 
+    /**
+     * Default on expiry: pause the active player WebView (keeps the session tab open).
+     * Does not navigate home — user can resume from the same tab after waking.
+     */
     private void expireSleepTimer() {
         if (sleepTimerEndsAt <= 0L) return;
         sleepTimerEndsAt = 0L;
@@ -4899,7 +9145,7 @@ public class MainActivity extends Activity {
         }
         handler.postDelayed(() -> {
             if (embeddedFullScreen) exitEmbeddedFullScreen();
-            toast("Таймер сна остановил просмотр");
+            toast("Таймер сна поставил воспроизведение на паузу");
         }, 250L);
     }
 
@@ -5082,13 +9328,117 @@ public class MainActivity extends Activity {
         return matcher.find() ? matcher.group(1) : "";
     }
 
+    private static String watchQueryId(Uri uri) {
+        if (uri == null) return "";
+        try {
+            String id = uri.getQueryParameter("id");
+            if (id != null && id.matches("\\d{2,10}")) return id;
+        } catch (Throwable ignored) {
+        }
+        return "";
+    }
+
     private TextView text(String value, int sp, int color) {
         TextView t = new TextView(this);
         t.setText(value);
-        t.setTextSize(sp);
+        t.setTextSize(scaledSp(sp));
         t.setTextColor(color);
         t.setGravity(Gravity.CENTER_VERTICAL);
         return t;
+    }
+
+    private boolean phonePlayerSurface() {
+        try {
+            PackageManager pm = getPackageManager();
+            if (pm.hasSystemFeature(PackageManager.FEATURE_LEANBACK)) return false;
+            int uiType = getResources().getConfiguration().uiMode & Configuration.UI_MODE_TYPE_MASK;
+            if (uiType == Configuration.UI_MODE_TYPE_TELEVISION) return false;
+            int size = getResources().getConfiguration().screenLayout
+                    & Configuration.SCREENLAYOUT_SIZE_MASK;
+            if (size != Configuration.SCREENLAYOUT_SIZE_SMALL
+                    && size != Configuration.SCREENLAYOUT_SIZE_NORMAL) {
+                return false;
+            }
+            return pm.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /** Пересобрать мобильную оболочку под новую ориентацию, не перезагружая плеер. */
+    private void rebuildPhoneShell() {
+        if (!phonePlayerSurface()) return;
+        String query = queryInput != null && queryInput.getText() != null
+                ? queryInput.getText().toString() : "";
+        boolean settingsOpen = settingsOverlay != null;
+        int settingsCat = settingsCategory;
+        int settingsPanel = settingsSystemPanel;
+        boolean recentsOpen = recentsOverlay != null;
+        BrowserTab showing = activeTab;
+        String section = homeSection;
+        Log.i("SidiPlayer", "PHONE_UI_REBUILD orientation="
+                + getResources().getConfiguration().orientation
+                + " player=" + (showing != null)
+                + " settings=" + settingsOpen);
+
+        dismissRecentsPage();
+        dismissSettingsOverlay();
+        if (searchWebView != null) {
+            ViewGroup searchParent = (ViewGroup) searchWebView.getParent();
+            if (searchParent != null) searchParent.removeView(searchWebView);
+        }
+        if (searchScroll != null) {
+            ViewGroup scrollParent = (ViewGroup) searchScroll.getParent();
+            if (scrollParent != null) scrollParent.removeView(searchScroll);
+        }
+        for (BrowserTab tab : tabs) tab.releaseChrome();
+
+        buildUi();
+        homeSection = section == null || section.isEmpty() ? HOME_SECTION_SEARCH : section;
+        if (queryInput != null && query.length() > 0) queryInput.setText(query);
+        if (showing != null) showTab(showing);
+        else showSearch();
+        if (activeSearchQuery != null && !activeSearchQuery.isEmpty() && searchWebView != null
+                && resultsList != null) {
+            extractSearchResults(searchGeneration, 0);
+        }
+        if (recentsOpen) showRecentsPage();
+        if (settingsOpen) showSettingsDialog(settingsCat, null, settingsPanel);
+        if (showing != null && showing.webView != null && !embeddedFullScreen) {
+            final WebView web = showing.webView;
+            try {
+                web.evaluateJavascript("window.__sidiForceRelayout1413=true;", null);
+            } catch (Throwable ignored) {
+            }
+            handler.post(() -> injectPlayerSafeLayout(web));
+            handler.postDelayed(() -> injectPlayerSafeLayout(web), 280L);
+        }
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        compact = phonePlayerSurface() || newConfig.screenWidthDp < 600;
+        gridColumns = compact ? 2 : Math.max(4, Math.min(6, newConfig.screenWidthDp / 210));
+        Log.i("SidiPlayer", "CONFIG_CHANGE phone=" + phonePlayerSurface()
+                + " wDp=" + newConfig.screenWidthDp
+                + " hDp=" + newConfig.screenHeightDp
+                + " fullscreen=" + embeddedFullScreen);
+        if (phonePlayerSurface() && newConfig.orientation != phoneBuiltOrientation) {
+            if (embeddedFullScreen) phoneUiRebuildPending = true;
+            else rebuildPhoneShell();
+        }
+        if (phonePlayerSurface() && !embeddedFullScreen
+                && activeTab != null && activeTab.webView != null) {
+            final WebView web = activeTab.webView;
+            try {
+                web.evaluateJavascript("window.__sidiForceRelayout1413=true;", null);
+            } catch (Throwable ignored) {
+            }
+            handler.post(() -> injectPlayerSafeLayout(web));
+            handler.postDelayed(() -> injectPlayerSafeLayout(web), 280L);
+        }
+        handler.postDelayed(this::enableImmersiveMode, 120L);
     }
 
     private void enableImmersiveMode() {
@@ -5146,34 +9496,142 @@ public class MainActivity extends Activity {
         handler.removeCallbacks(playerControlsTicker);
     }
 
-    private ImageButton imageButton(int drawableRes, boolean primary) {
+
+    private String playerMetaLine(MovieRecord record) {
+        if (record == null) return "";
+        StringBuilder sb = new StringBuilder();
+        if (record.year != null && !record.year.isEmpty()) sb.append(record.year);
+        if (sb.length() > 0) sb.append("  ·  ");
+        sb.append(isSeries(record) ? "Сериал" : "Фильм");
+        return sb.toString();
+    }
+
+    private ImageButton chromeIconButton(int drawableRes) {
         ImageButton button = new ImageButton(this);
         button.setImageResource(drawableRes);
-        button.setColorFilter(primary ? Color.WHITE : (lightTheme ? ACCENT : TEXT));
         button.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
-        button.setPadding(dp(primary ? 11 : 10), dp(primary ? 11 : 10), dp(primary ? 11 : 10), dp(primary ? 11 : 10));
-        button.setBackground(primary
-                ? gradient(Color.rgb(28, 190, 255), Color.rgb(37, 92, 255), 13)
-                : roundedStroke(PANEL_2, BORDER, 13, 1));
+        button.setPadding(btn(18), btn(18), btn(18), btn(18));
+        button.setTag(SH_INK);
+        button.setFocusable(true);
+        button.setClickable(true);
+        restyleShellChromeButton(button, false);
+        button.setOnFocusChangeListener((v, focused) -> restyleShellChromeButton(button, true));
+        return button;
+    }
+
+    private void setShellChromeTint(ImageButton button, int color) {
+        if (button == null) return;
+        button.setTag(color);
+        restyleShellChromeButton(button, false);
+    }
+
+    private void restyleShellChromeButton(ImageButton button, boolean animate) {
+        boolean focused = button.isFocused();
+        paint(button, focused
+                ? new ShellUi.Surface().radius(-1f).fill(SH_ON).ring(0f, u(6), SH_RING)
+                : shGlass(-1f));
+        Object tag = button.getTag();
+        int idle = tag instanceof Integer ? (Integer) tag : SH_INK;
+        button.setColorFilter(focused ? SH_ON_INK : idle, PorterDuff.Mode.SRC_IN);
+        if (!animate) return;
+        button.animate().cancel();
+        float to = focused ? 1.06f : 1f;
+        button.animate().scaleX(to).scaleY(to).setDuration(animMs(160))
+                .setUpdateListener(a -> invalidateShell()).start();
+        invalidateShell();
+    }
+
+    private Button shellHotButton(String label) {
+        Button button = new Button(this);
+        button.setText(label);
+        button.setAllCaps(false);
+        button.setTextColor(Color.WHITE);
+        button.setTextSize(TypedValue.COMPLEX_UNIT_PX, textPx(22));
+        button.setTypeface(ShellUi.font(this, ShellUi.INTER, 700, 22));
+        button.setIncludeFontPadding(false);
+        button.setGravity(Gravity.CENTER);
+        button.setPadding(btn(26), 0, btn(26), 0);
+        button.setMinHeight(0);
+        button.setMinimumHeight(0);
+        button.setMinWidth(0);
+        button.setMinimumWidth(0);
+        paint(button, shHot(-1f));
         button.setFocusable(true);
         button.setClickable(true);
         button.setOnFocusChangeListener((v, focused) -> {
-            v.animate().scaleX(focused ? 1.06f : 1f).scaleY(focused ? 1.06f : 1f).setDuration(100).start();
-            button.setBackground(primary
-                    ? gradient(focused ? Color.rgb(72, 211, 255) : Color.rgb(28, 190, 255),
-                    focused ? Color.rgb(54, 116, 255) : Color.rgb(37, 92, 255), 13)
-                    : roundedStroke(focused ? FOCUS_BG : PANEL_2,
-                    focused ? ACCENT : BORDER, 13, focused ? 2 : 1));
+            ShellUi.Surface bg = shHot(-1f);
+            if (focused) {
+                bg.ring(0f, u(5), ShellUi.alpha(0xFFFFFF, 0.85f))
+                        .glow(ShellUi.alpha(SH_HOT[0], 0.55f), u(40), u(12));
+            }
+            paint(button, bg);
+            button.animate().cancel();
+            float to = focused ? 1.04f : 1f;
+            button.animate().scaleX(to).scaleY(to).setDuration(animMs(160))
+                    .setUpdateListener(a -> invalidateShell()).start();
+            invalidateShell();
+        });
+        return button;
+    }
+
+    private int chromePx() {
+        return btn(64);
+    }
+
+    private LinearLayout.LayoutParams chromeIconParams(int leftMargin) {
+        int size = phonePlayerSurface() ? btn(48) : btn(64);
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(size, size);
+        if (leftMargin > 0) p.setMargins(leftMargin, 0, 0, 0);
+        p.gravity = Gravity.CENTER_VERTICAL;
+        return p;
+    }
+
+    private ImageButton imageButton(int drawableRes, boolean primary) {
+        ImageButton button = new ImageButton(this);
+        button.setImageResource(drawableRes);
+        button.setColorFilter(primary ? Color.WHITE : dimText());
+        button.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        button.setPadding(dp(8), dp(8), dp(8), dp(8));
+        paint(button, primary ? rounded(ACCENT, POSTER_CORNER_DP) : rounded(Color.TRANSPARENT, POSTER_CORNER_DP));
+        button.setFocusable(true);
+        button.setClickable(true);
+        button.setOnFocusChangeListener((v, focused) -> {
+            if (primary) {
+                paint(button, rounded(focused ? Color.rgb(0x3A, 0xB0, 0xFF) : ACCENT, POSTER_CORNER_DP));
+            } else {
+                button.setColorFilter(focused ? TEXT : dimText());
+            }
+            applySoftFocus(button, focused, 1.06f);
         });
         return button;
     }
 
     private Button playerControlButton(String label) {
-        Button button = smallButton(label + "  ▾");
+        Button button = new Button(this);
+        button.setText(label);
+        button.setAllCaps(false);
         button.setSingleLine(true);
-        button.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        button.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
-        button.setPadding(dp(12), 0, dp(10), 0);
+        button.setEllipsize(TextUtils.TruncateAt.END);
+        button.setTextColor(SH_INK);
+        button.setTextSize(TypedValue.COMPLEX_UNIT_PX, textPx(20));
+        button.setTypeface(ShellUi.font(this, ShellUi.INTER, 600, 20));
+        button.setIncludeFontPadding(false);
+        button.setGravity(Gravity.CENTER);
+        button.setPadding(btn(22), 0, btn(22), 0);
+        button.setMinHeight(0);
+        button.setMinimumHeight(0);
+        button.setMinWidth(0);
+        button.setMinimumWidth(0);
+        paint(button, shGlass(-1f));
+        button.setFocusable(true);
+        button.setClickable(true);
+        button.setOnFocusChangeListener((v, focused) -> {
+            paint(button, focused
+                    ? new ShellUi.Surface().radius(-1f).fill(SH_ON).ring(0f, u(5), SH_RING)
+                    : shGlass(-1f));
+            button.setTextColor(focused ? SH_ON_INK : SH_INK);
+            invalidateShell();
+        });
         button.setVisibility(View.GONE);
         return button;
     }
@@ -5193,80 +9651,28 @@ public class MainActivity extends Activity {
         return button;
     }
 
-    private View createTabChip(String title, boolean selected, boolean search, MovieRecord record,
-                               View.OnClickListener click, View.OnClickListener closeClick) {
-        LinearLayout chip = new LinearLayout(this);
-        chip.setOrientation(LinearLayout.HORIZONTAL);
-        chip.setGravity(Gravity.CENTER_VERTICAL);
-        chip.setPadding(dp(12), 0, closeClick == null ? dp(14) : dp(5), 0);
-        chip.setFocusable(true);
-        chip.setClickable(true);
-        chip.setOnClickListener(click);
-        applyTabChipStyle(chip, selected, false);
-
-        ImageView icon = new ImageView(this);
-        if (search || record == null) {
-            icon.setImageResource(R.drawable.ic_search);
-            icon.setColorFilter(lightTheme ? ACCENT : (selected ? TEXT : MUTED));
-            icon.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
-            chip.addView(icon, new LinearLayout.LayoutParams(dp(20), dp(20)));
-        } else {
-            icon.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            icon.setBackground(rounded(Color.rgb(17, 35, 52), 4));
-            icon.setClipToOutline(true);
-            loadImage(record.posterUrl, record.sourceUrl, icon);
-            LinearLayout.LayoutParams posterParams = new LinearLayout.LayoutParams(dp(22), dp(30));
-            chip.addView(icon, posterParams);
-        }
-        icon.setAlpha(selected ? 1f : 0.86f);
-
-        TextView label = text(title, compact ? 11 : 12, selected ? TEXT : Color.rgb(194, 204, 217));
-        label.setSingleLine(true);
-        label.setPadding(dp(8), 0, dp(closeClick == null ? 0 : 6), 0);
-        chip.addView(label, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(38)));
-
-        if (closeClick != null) {
-            ImageButton close = new ImageButton(this);
-            close.setImageResource(R.drawable.ic_close);
-            close.setBackgroundColor(Color.TRANSPARENT);
-            close.setPadding(dp(8), dp(8), dp(8), dp(8));
-            close.setContentDescription("Закрыть " + title);
-            close.setFocusable(true);
-            close.setOnClickListener(closeClick);
-            close.setOnFocusChangeListener((v, focused) -> close.setBackground(
-                    rounded(focused ? Color.rgb(15, 54, 82) : Color.TRANSPARENT, 10)));
-            chip.addView(close, new LinearLayout.LayoutParams(dp(34), dp(34)));
-        }
-
-        chip.setOnFocusChangeListener((v, focused) -> applyTabChipStyle(chip, selected, focused));
-        return chip;
-    }
-
-    private void applyTabChipStyle(View chip, boolean selected, boolean focused) {
-        int fill = focused ? FOCUS_BG
-                : (selected ? FOCUS_BG : PANEL_2);
-        int stroke = focused || selected ? ACCENT : BORDER;
-        chip.setBackground(roundedStroke(fill, stroke, 13, focused ? 2 : 1));
-    }
-
     private Button accentButton(String value) {
         Button b = baseButton(value, ACCENT);
-        b.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        b.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        b.setTextColor(Color.WHITE);
+        b.setTextSize(15);
         b.setOnFocusChangeListener((v, focused) -> {
-            v.animate().scaleX(focused ? 1.04f : 1f).scaleY(focused ? 1.04f : 1f).setDuration(100).start();
-            v.setBackground(rounded(focused ? Color.rgb(103, 184, 255) : ACCENT, 12));
+            paint(b, rounded(focused ? Color.rgb(0x3A, 0xB0, 0xFF) : ACCENT, POSTER_CORNER_DP));
+            applySoftFocus(b, focused, 1.03f);
         });
         return b;
     }
 
     private Button smallButton(String value) {
-        Button b = baseButton(value, PANEL_2);
-        b.setTextSize(compact ? 12 : 13);
-        b.setPadding(dp(8), 0, dp(8), 0);
-        b.setBackground(roundedStroke(PANEL_2, BORDER, 10, 1));
-        b.setOnFocusChangeListener((v, focused) -> b.setBackground(roundedStroke(
-                focused ? FOCUS_BG : PANEL_2,
-                focused ? ACCENT : BORDER, 10, focused ? 2 : 1)));
+        Button b = baseButton(value, playerSquareColor());
+        b.setTextSize(compact ? 13 : 15);
+        b.setTextColor(TEXT);
+        b.setPadding(dp(14), 0, dp(14), 0);
+        paint(b, rounded(playerSquareColor(), POSTER_CORNER_DP));
+        b.setOnFocusChangeListener((v, focused) -> {
+            paint(b, rounded(playerSquareColor(), POSTER_CORNER_DP));
+            applySoftFocus(b, focused, 1.04f);
+        });
         return b;
     }
 
@@ -5343,14 +9749,87 @@ public class MainActivity extends Activity {
     private Button baseButton(String value, int color) {
         Button b = new Button(this);
         b.setText(value);
-        b.setTextColor(TEXT);
+        b.setTextColor(color == ACCENT ? Color.WHITE : TEXT);
         b.setTextSize(compact ? 14 : 16);
         b.setAllCaps(false);
         b.setFocusable(true);
         b.setMinWidth(0);
         b.setMinHeight(0);
-        b.setBackground(rounded(color, 11));
+        b.setMinimumHeight(0);
+        b.setTypeface(uiLight());
+        paint(b, rounded(color, POSTER_CORNER_DP));
         return b;
+    }
+
+    private static final int POSTER_CORNER_DP = 8;
+
+    private int surface() {
+        return lightTheme ? PANEL : Color.rgb(0x16, 0x18, 0x1E);
+    }
+
+    private int dimText() {
+        return lightTheme ? Color.rgb(96, 112, 130) : Color.rgb(0x6B, 0x72, 0x7E);
+    }
+
+    private int focusRingColor() {
+        return lightTheme ? Color.argb(210, 17, 31, 48) : Color.argb(230, 255, 255, 255);
+    }
+
+    private int playerSquareColor() {
+        return lightTheme ? PANEL_2 : Color.rgb(0x1A, 0x1C, 0x22);
+    }
+
+    private void ensureNoSystemFocus(View view) {
+        if (view != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            view.setDefaultFocusHighlightEnabled(false);
+        }
+    }
+
+    private void paint(View view, Drawable drawable) {
+        if (view == null) return;
+        view.setBackground(drawable);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            view.setBackgroundTintList(null);
+            view.setStateListAnimator(null);
+        }
+        ensureNoSystemFocus(view);
+    }
+
+    private void setFocusRing(View view, boolean focused) {
+        if (view == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return;
+        if (!focused) {
+            view.setForeground(null);
+            return;
+        }
+        GradientDrawable ring = new GradientDrawable();
+        ring.setColor(Color.TRANSPARENT);
+        ring.setCornerRadius(dp(POSTER_CORNER_DP));
+        ring.setStroke(Math.max(1, dp(1)), focusRingColor());
+        view.setForeground(ring);
+    }
+
+    private void applySoftFocus(View view, boolean focused, float scale) {
+        if (view == null) return;
+        ensureNoSystemFocus(view);
+        float to = focused ? scale : 1f;
+        view.animate().cancel();
+        view.animate().scaleX(to).scaleY(to).setDuration(animMs(160)).start();
+        setFocusRing(view, focused);
+    }
+
+    private void clearFieldChrome(EditText field) {
+        if (field == null) return;
+        field.setBackground(new ColorDrawable(Color.TRANSPARENT));
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            field.setBackgroundTintList(android.content.res.ColorStateList.valueOf(Color.TRANSPARENT));
+        }
+        ensureNoSystemFocus(field);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            GradientDrawable cursor = new GradientDrawable();
+            cursor.setColor(ACCENT);
+            cursor.setSize(Math.max(2, dp(1)), dp(18));
+            field.setTextCursorDrawable(cursor);
+        }
     }
 
     private GradientDrawable gradient(int startColor, int endColor, int radiusDp) {
@@ -5416,6 +9895,14 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        if (settingsOverlay != null) {
+            if (!collapseSystemPanel()) closeSettings();
+            return;
+        }
+        if (recentsOverlay != null) {
+            closeRecentsPage(true);
+            return;
+        }
         if (embeddedFullScreen) {
             exitEmbeddedFullScreen();
             return;
@@ -5426,6 +9913,11 @@ public class MainActivity extends Activity {
             return;
         }
         super.onBackPressed();
+    }
+
+    private Typeface uiLight() {
+        Typeface light = Typeface.create("sans-serif-light", Typeface.NORMAL);
+        return light != null ? light : Typeface.SANS_SERIF;
     }
 
     @Override
@@ -5457,7 +9949,10 @@ public class MainActivity extends Activity {
         foreground = false;
         windowFocused = false;
         stopForegroundPollingOnly();
-        if (activeTab != null) capturePlayerState(activeTab);
+        if (activeTab != null) {
+            capturePlayerState(activeTab);
+            commitLastWatched(activeTab);
+        }
         saveTabs();
         CookieManager.getInstance().flush();
         // Иначе видео/звук продолжают проигрываться за кадром после HOME, а
@@ -5659,6 +10154,10 @@ public class MainActivity extends Activity {
             logKey("ACTIVITY_KEY_OUT", event, true, "route=media_normalizer");
             return true;
         }
+        if (event != null && routePlayerRemoteKey(event)) {
+            logKey("ACTIVITY_KEY_OUT", event, true, "route=player_surface");
+            return true;
+        }
         boolean handled = super.dispatchKeyEvent(event);
         if (event != null) logKey("ACTIVITY_KEY_OUT", event, handled, "route=super");
         return handled;
@@ -5769,14 +10268,17 @@ public class MainActivity extends Activity {
         LinearLayout root;
         LinearLayout toolbar;
         TextView toolbarTitle;
+        TextView toolbarMeta;
+        TextView toolbarChoice;
         LinearLayout controlsGroup;
         Button translationControl;
         Button seasonControl;
         Button episodeControl;
-        Button favoriteButton;
+        ImageButton favoriteButton;
         Button adPickerButton;
         Button markVideoAdButton;
         Button undoAdButton;
+        ImageButton sleepTimerButton;
         PlayerControlsBridge.State controlsState;
         String controlsSignature = "";
         boolean controlsBridgeInstalled;
@@ -5794,7 +10296,11 @@ public class MainActivity extends Activity {
         String playerReadyUrl = "";
         int playerLoadGeneration;
         int playerChoiceRestoredGeneration = -1;
+        int playerChoiceRestoreInFlightGeneration = -1;
         long lastManualPlayerChoiceAt;
+        int pendingAutoSeason;
+        int pendingAutoEpisode;
+        int pendingAutoHits;
         String wrapperUrl = "";
         String directPlayerUrl = "";
         boolean directPlayerPromotionTried;
@@ -5810,6 +10316,7 @@ public class MainActivity extends Activity {
         float tapDownY = -1f;
         long tapDownAt;
         boolean consumeVideoTap;
+        boolean sessionPlaybackSeen;
 
         BrowserTab(String key) {
             this.key = key;
@@ -5819,6 +10326,33 @@ public class MainActivity extends Activity {
             if (root == null) return createPlayerView(this);
             refreshPlayerToolbar(this);
             return root;
+        }
+
+        void releaseChrome() {
+            if (webView != null) {
+                ViewGroup parent = (ViewGroup) webView.getParent();
+                if (parent != null) parent.removeView(webView);
+            }
+            if (root != null) {
+                ViewGroup parent = (ViewGroup) root.getParent();
+                if (parent != null) parent.removeView(root);
+            }
+            root = null;
+            toolbar = null;
+            toolbarTitle = null;
+            toolbarMeta = null;
+            toolbarChoice = null;
+            controlsGroup = null;
+            translationControl = null;
+            seasonControl = null;
+            episodeControl = null;
+            favoriteButton = null;
+            adPickerButton = null;
+            markVideoAdButton = null;
+            undoAdButton = null;
+            sleepTimerButton = null;
+            loadingIndicator = null;
+            interactionShield = null;
         }
 
         void hibernate() {
@@ -5833,6 +10367,8 @@ public class MainActivity extends Activity {
             root = null;
             toolbar = null;
             toolbarTitle = null;
+            toolbarMeta = null;
+            toolbarChoice = null;
             controlsGroup = null;
             translationControl = null;
             seasonControl = null;
@@ -5867,6 +10403,7 @@ public class MainActivity extends Activity {
             tapDownY = -1f;
             tapDownAt = 0L;
             consumeVideoTap = false;
+            sessionPlaybackSeen = false;
         }
 
         void destroy() {

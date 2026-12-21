@@ -202,9 +202,39 @@ final class AdBlocker {
     WebResourceResponse interceptKnownVideoAd(WebResourceRequest request) {
         if (request == null || request.getUrl() == null) return null;
         String url = request.getUrl().toString();
+        // 13.29: preroll creative host and the alloviewroll list that hands out its mp4.
+        // Movie hosts (stravers, vkvideo, …) are not matched here.
+        WebResourceResponse preroll = interceptPrerollCreative(request, url);
+        if (preroll != null) return preroll;
+        WebResourceResponse trailer = interceptTrailerCreative(request, url);
+        if (trailer != null) return trailer;
+        String lowerUrl = url.toLowerCase(Locale.US);
+        WebResourceResponse tracker = interceptRenderBlockingTracker(request, url);
+        if (tracker != null) return tracker;
+        WebResourceResponse sdk = interceptAdSdkScript(request, url);
+        if (sdk != null) return sdk;
+        // /go/bn and /go/bmap are script modules. Empty VAST is application/xml and the loader retries forever.
+        if ((lowerUrl.contains("/go/bn") || lowerUrl.contains("/go/bmap")) && looksLikeAdCandidate(url)) {
+            Map<String, String> requestHeaders = request.getRequestHeaders();
+            String origin = headerValue(requestHeaders, "Origin");
+            if (origin.isEmpty()) origin = originOf(headerValue(requestHeaders, "Referer"));
+            Map<String, String> headers = new LinkedHashMap<>();
+            if (!origin.isEmpty()) {
+                headers.put("Access-Control-Allow-Origin", origin);
+                headers.put("Access-Control-Allow-Credentials", "true");
+                headers.put("Vary", "Origin");
+            }
+            headers.put("Cache-Control", "no-store");
+            logVastSample("AD_SCRIPT_EMPTY", origin, url);
+            return new WebResourceResponse("application/javascript", "utf-8", 200, "OK", headers,
+                    new ByteArrayInputStream(new byte[0]));
+        }
         boolean explicit = isExplicitVideoAdDescriptor(url);
         boolean resume = !explicit && postPlaybackAdSuppress && isResumeAdDescriptor(url);
-        if (!explicit && !resume) return null;
+        // Laptop uBlock no-fills VAST on the first request. Waiting until after
+        // playback (or a learned mark) leaves Alloha/Collaps on the 30–50s ad timeout.
+        boolean coldVast = !explicit && !resume && isResumeAdDescriptor(url);
+        if (!explicit && !resume && !coldVast) return null;
         Map<String, String> requestHeaders = request.getRequestHeaders();
         String origin = headerValue(requestHeaders, "Origin");
         if (origin.isEmpty()) origin = originOf(headerValue(requestHeaders, "Referer"));
@@ -239,6 +269,244 @@ final class AdBlocker {
                 .getBytes(StandardCharsets.UTF_8);
         return new WebResourceResponse("application/xml", "utf-8", 200, "OK", headers,
                 new ByteArrayInputStream(body));
+    }
+
+    /**
+     * 13.29: stop the Alloha/Stravers preroll without touching the film.
+     * atddmn.com is the mp4 host. pc.alloviewroll.com/lists.php and info.php name that file.
+     */
+    private WebResourceResponse interceptPrerollCreative(WebResourceRequest request, String url) {
+        String host = hostOf(url);
+        boolean atddmn = isAtddmnHost(host);
+        boolean list = isAlloviewrollAdList(url);
+        // Third Kinobox source is Turbo (obrut.show). Its preroll tag is aj2635.bid.
+        boolean turboAd = isAj2635Host(host);
+        if (!atddmn && !list && !turboAd) return null;
+        if (isProtectedPlayerHost(host)) return null;
+
+        Map<String, String> requestHeaders = request.getRequestHeaders();
+        String origin = headerValue(requestHeaders, "Origin");
+        if (origin.isEmpty()) origin = originOf(headerValue(requestHeaders, "Referer"));
+        Map<String, String> headers = new LinkedHashMap<>();
+        if (!origin.isEmpty()) {
+            headers.put("Access-Control-Allow-Origin", origin);
+            headers.put("Access-Control-Allow-Credentials", "true");
+            headers.put("Vary", "Origin");
+        }
+        headers.put("Access-Control-Allow-Methods", "GET, OPTIONS");
+        String requestedHeaders = headerValue(requestHeaders, "Access-Control-Request-Headers");
+        if (!requestedHeaders.isEmpty()) headers.put("Access-Control-Allow-Headers", requestedHeaders);
+        headers.put("Cache-Control", "no-store, no-cache, must-revalidate");
+
+        String method = request.getMethod();
+        if (method != null && "OPTIONS".equalsIgnoreCase(method)) {
+            logVastSample(atddmn ? "AD_ATDDMN_PREFLIGHT"
+                    : turboAd ? "AD_TURBO_AJ2635_PREFLIGHT" : "AD_ALLOVIEW_LIST_PREFLIGHT", origin, url);
+            return new WebResourceResponse("text/plain", "utf-8", 204, "No Content", headers,
+                    new ByteArrayInputStream(new byte[0]));
+        }
+        if (list) {
+            logVastSample("AD_ALLOVIEW_LIST_SUPPRESS", origin, url);
+            byte[] json = "[]".getBytes(StandardCharsets.UTF_8);
+            return new WebResourceResponse("application/json", "utf-8", 200, "OK", headers,
+                    new ByteArrayInputStream(json));
+        }
+        if (turboAd) {
+            logVastSample("AD_TURBO_AJ2635_SUPPRESS", origin, url);
+            String lower = url == null ? "" : url.toLowerCase(Locale.US);
+            boolean media = lower.contains(".mp4") || lower.contains(".webm")
+                    || lower.contains(".m3u8") || lower.contains(".mpd");
+            if (media) {
+                return new WebResourceResponse("application/octet-stream", "utf-8", 204, "No Content", headers,
+                        new ByteArrayInputStream(new byte[0]));
+            }
+            byte[] vast = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><VAST version=\"3.0\"></VAST>"
+                    .getBytes(StandardCharsets.UTF_8);
+            return new WebResourceResponse("application/xml", "utf-8", 200, "OK", headers,
+                    new ByteArrayInputStream(vast));
+        }
+        logVastSample("AD_ATDDMN_SUPPRESS", origin, url);
+        return new WebResourceResponse("application/octet-stream", "utf-8", 204, "No Content", headers,
+                new ByteArrayInputStream(new byte[0]));
+    }
+
+    /**
+     * Alloha plays a MovieAds trailer (videotoday trhls → filmskino /hls/trailers/, ~131s, 640px)
+     * before the film. The film itself is a different host. Only the trailer page and that path
+     * are replaced; userplay and the player documents stay.
+     */
+    private WebResourceResponse interceptTrailerCreative(WebResourceRequest request, String url) {
+        String host = hostOf(url);
+        String lower = url == null ? "" : url.toLowerCase(Locale.US);
+        boolean trailerMedia = host.contains("filmskino") && lower.contains("/hls/trailers/");
+        boolean trailerPage = (host.contains("videotoday.site") && lower.contains("trhls"))
+                || (host.contains("moviead55") && lower.contains("/mp_dist/td/sf.html"));
+        if (!trailerMedia && !trailerPage) return null;
+        if (isProtectedPlayerHost(host)) return null;
+
+        Map<String, String> requestHeaders = request.getRequestHeaders();
+        String origin = headerValue(requestHeaders, "Origin");
+        if (origin.isEmpty()) origin = originOf(headerValue(requestHeaders, "Referer"));
+        Map<String, String> headers = new LinkedHashMap<>();
+        if (!origin.isEmpty()) {
+            headers.put("Access-Control-Allow-Origin", origin);
+            headers.put("Access-Control-Allow-Credentials", "true");
+            headers.put("Vary", "Origin");
+        }
+        headers.put("Cache-Control", "no-store, no-cache, must-revalidate");
+        Log.i("SidiAdBlock", (trailerPage ? "AD_TRAILER_PAGE" : "AD_TRAILER_MEDIA")
+                + " host=" + host);
+        if (trailerPage) {
+            byte[] html = ("<!doctype html><title></title><script>try{"
+                    + "parent.postMessage({event:'adcomplete'},'*');"
+                    + "parent.postMessage({event:'adComplete'},'*');"
+                    + "parent.postMessage({event:'adskipped'},'*');"
+                    + "}catch(e){}</script>")
+                    .getBytes(StandardCharsets.UTF_8);
+            return new WebResourceResponse("text/html", "utf-8", 200, "OK", headers,
+                    new ByteArrayInputStream(html));
+        }
+        return new WebResourceResponse("application/octet-stream", "utf-8", 204, "No Content", headers,
+                new ByteArrayInputStream(new byte[0]));
+    }
+
+    /**
+     * Wrapper pages put a synchronous tracker in front of kinobox.js. A laptop adblocker
+     * fails that request instantly; WebView otherwise waits for the script timeout.
+     */
+    private WebResourceResponse interceptRenderBlockingTracker(WebResourceRequest request, String url) {
+        String host = hostOf(url);
+        boolean tracker = host.contains("deltarockme")
+                || "vak345.com".equals(host) || host.endsWith(".vak345.com");
+        if (!tracker) return null;
+        Map<String, String> requestHeaders = request.getRequestHeaders();
+        String origin = headerValue(requestHeaders, "Origin");
+        if (origin.isEmpty()) origin = originOf(headerValue(requestHeaders, "Referer"));
+        Map<String, String> headers = new LinkedHashMap<>();
+        if (!origin.isEmpty()) {
+            headers.put("Access-Control-Allow-Origin", origin);
+            headers.put("Access-Control-Allow-Credentials", "true");
+            headers.put("Vary", "Origin");
+        }
+        headers.put("Cache-Control", "no-store");
+        Log.i("SidiAdBlock", "AD_TRACKER_EMPTY host=" + host);
+        return new WebResourceResponse("application/javascript", "utf-8", 200, "OK", headers,
+                new ByteArrayInputStream(new byte[0]));
+    }
+
+    /**
+     * Laptop uBlock fails IMA/VPAID/MovieAds SDKs immediately. WebView otherwise
+     * waits on Google/Sizmek TCP or on the player's ~50s safetyTimeOut.
+     * IMA gets a stub that fires adError; modules like mstream2inline get 404.
+     */
+    private static final byte[] IMA_NOFILL_STUB = (
+            "(function(){var g=window.google=window.google||{},n=function(){};"
+            + "function fire(map,t,ev){(map[t]||[]).forEach(function(fn){try{fn(ev);}catch(e){}});}"
+            + "function Mgr(){this._l={};}"
+            + "Mgr.prototype.addEventListener=function(t,f){(this._l[t]=this._l[t]||[]).push(f);};"
+            + "Mgr.prototype.init=n;Mgr.prototype.destroy=n;Mgr.prototype.resize=n;"
+            + "Mgr.prototype.getRemainingTime=function(){return 0;};Mgr.prototype.skip=n;"
+            + "Mgr.prototype.getVolume=function(){return 0;};Mgr.prototype.setVolume=n;"
+            + "Mgr.prototype.start=function(){var s=this;"
+            + "setTimeout(function(){fire(s._l,'contentResumeRequested',{type:'contentResumeRequested'});"
+            + "fire(s._l,'allAdsCompleted',{type:'allAdsCompleted'});},0);};"
+            + "function L(){this._l={};}"
+            + "L.prototype.addEventListener=function(t,f){(this._l[t]=this._l[t]||[]).push(f);};"
+            + "L.prototype.removeEventListener=n;"
+            + "L.prototype.requestAds=function(){var s=this;setTimeout(function(){"
+            + "var loaded=s._l.adsManagerLoaded||[];"
+            + "if(loaded.length){var mgr=new Mgr();"
+            + "loaded.forEach(function(fn){try{fn({type:'adsManagerLoaded',getAdsManager:function(){return mgr;}});}catch(e){}});"
+            + "return;}"
+            + "var ev={type:'adError',getError:function(){return{getMessage:function(){return 'nofill';}};},"
+            + "getAdError:function(){return this.getError();}};"
+            + "fire(s._l,'adError',ev);"
+            + "},0);};"
+            + "L.prototype.contentComplete=n;L.prototype.destroy=n;"
+            + "g.ima={AdDisplayContainer:function(){this.initialize=n;this.destroy=n;},"
+            + "AdsLoader:L,AdsRequest:function(){},AdsRenderingSettings:function(){},"
+            + "AdsManagerLoadedEvent:{Type:{ADS_MANAGER_LOADED:'adsManagerLoaded'}},"
+            + "AdErrorEvent:{Type:{AD_ERROR:'adError'}},"
+            + "AdEvent:{Type:{CONTENT_PAUSE_REQUESTED:'contentPauseRequested',"
+            + "CONTENT_RESUME_REQUESTED:'contentResumeRequested',ALL_ADS_COMPLETED:'allAdsCompleted',"
+            + "COMPLETE:'complete',SKIPPED:'skipped',STARTED:'started'}},"
+            + "ViewMode:{NORMAL:1,FULLSCREEN:2},"
+            + "ImaSdkSettings:{VpaidMode:{DISABLED:0,ENABLED:1,INSECURE:2}},"
+            + "settings:{setVpaidMode:n,setNumRedirects:n,setLocale:n,"
+            + "setDisableCustomPlaybackForIOS10Plus:n,setPlayerType:n,setPlayerVersion:n}};"
+            + "})();"
+    ).getBytes(StandardCharsets.UTF_8);
+
+    private WebResourceResponse interceptAdSdkScript(WebResourceRequest request, String url) {
+        String host = hostOf(url);
+        String lower = url == null ? "" : url.toLowerCase(Locale.US);
+        if (isProtectedPlayerHost(host)) return null;
+        boolean mstream = lower.contains("mstream2inline.js");
+        boolean ima = host.contains("imasdk.googleapis.com")
+                || lower.contains("/js/sdkloader/ima3.js") || lower.contains("/ima3.js");
+        boolean vpaid = lower.contains("vpaid.js") || lower.contains("/vpaid/");
+        boolean gpt = host.contains("googlesyndication.com")
+                || host.contains("doubleclick.net")
+                || host.contains("googletagservices.com");
+        boolean sizmek = (host.contains("serving-sys.") || host.contains("getaim.org"))
+                && isScriptResource(lower);
+        if (!mstream && !ima && !vpaid && !gpt && !sizmek) return null;
+        if (isLikelyMedia(url) && !vpaid && !mstream) return null;
+
+        Map<String, String> requestHeaders = request.getRequestHeaders();
+        String origin = headerValue(requestHeaders, "Origin");
+        if (origin.isEmpty()) origin = originOf(headerValue(requestHeaders, "Referer"));
+        Map<String, String> headers = new LinkedHashMap<>();
+        if (!origin.isEmpty()) {
+            headers.put("Access-Control-Allow-Origin", origin);
+            headers.put("Access-Control-Allow-Credentials", "true");
+            headers.put("Vary", "Origin");
+        }
+        headers.put("Access-Control-Allow-Methods", "GET, OPTIONS");
+        String requestedHeaders = headerValue(requestHeaders, "Access-Control-Request-Headers");
+        if (!requestedHeaders.isEmpty()) headers.put("Access-Control-Allow-Headers", requestedHeaders);
+        headers.put("Cache-Control", "no-store");
+        String method = request.getMethod();
+        String kind = mstream ? "AD_MSTREAM" : ima ? "AD_IMA" : "AD_SDK";
+        if (method != null && "OPTIONS".equalsIgnoreCase(method)) {
+            Log.i("SidiAdBlock", kind + "_PREFLIGHT host=" + host);
+            return new WebResourceResponse("text/plain", "utf-8", 204, "No Content", headers,
+                    new ByteArrayInputStream(new byte[0]));
+        }
+        if (ima && !mstream && !vpaid) {
+            Log.i("SidiAdBlock", "AD_IMA_STUB host=" + host);
+            return new WebResourceResponse("application/javascript", "utf-8", 200, "OK", headers,
+                    new ByteArrayInputStream(IMA_NOFILL_STUB));
+        }
+        Log.i("SidiAdBlock", kind + "_404 host=" + host);
+        return new WebResourceResponse("text/plain", "utf-8", 404, "Not Found", headers,
+                new ByteArrayInputStream(new byte[0]));
+    }
+
+    /** Turbo preroll host. Not the movie CDN and not the obrut player itself. */
+    private static boolean isAj2635Host(String host) {
+        return "aj2635.bid".equals(host) || (host != null && host.endsWith(".aj2635.bid"));
+    }
+
+    private static boolean isAtddmnHost(String host) {
+        return "atddmn.com".equals(host) || (host != null && host.endsWith(".atddmn.com"));
+    }
+
+    /** Ad playlist on pc.alloviewroll.com. Other paths on that host stay on the existing rules. */
+    private static boolean isAlloviewrollAdList(String rawUrl) {
+        if (rawUrl == null || rawUrl.isEmpty()) return false;
+        try {
+            Uri uri = Uri.parse(rawUrl);
+            String host = uri.getHost();
+            host = host == null ? "" : host.toLowerCase(Locale.US);
+            if (!"pc.alloviewroll.com".equals(host)) return false;
+            String path = uri.getPath();
+            path = path == null ? "" : path.toLowerCase(Locale.US);
+            return "/lists.php".equals(path) || "/info.php".equals(path)
+                    || path.endsWith("/lists.php") || path.endsWith("/info.php");
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     private void logVastSample(String kind, String origin, String url) {
@@ -359,7 +627,9 @@ final class AdBlocker {
         return host.contains("stravers.live") || host.contains("bulkikim") || host.contains("villybizy")
                 || host.contains("alloha") || host.contains("kodik") || host.contains("voidboost")
                 || host.contains("videocdn") || host.contains("collaps") || host.contains("hdvb")
-                || host.contains("kinopoisk") || host.contains("fixtyflux") || host.contains("gorodyshka");
+                || host.contains("kinopoisk") || host.contains("fixtyflux") || host.contains("gorodyshka")
+                || host.contains("shortener2.link") || host.contains("nextembed.ws")
+                || host.contains("obrut.show");
     }
 
     private static String headerValue(Map<String, String> headers, String key) {
@@ -420,6 +690,9 @@ final class AdBlocker {
                 || lower.contains("stravers.live/build/") || lower.contains("theatre.stravers.live/build/")) {
             return false;
         }
+        // hls.js and the moviead55 module (/go/bmap) are scripts. An empty VAST body
+        // comes back as application/xml, the player retries the module, and the film never starts.
+        if (isScriptResource(lower)) return false;
         if (isExplicitVideoAdDescriptor(rawUrl)) return true;
         if (isLearnedHostUrl(rawUrl) && (isLikelyMedia(rawUrl) || looksLikeAdCandidate(rawUrl))) return true;
         if (!looksLikeAdCandidate(rawUrl) && !isLikelyAdCreativeMedia(rawUrl)) return false;
@@ -466,6 +739,17 @@ final class AdBlocker {
                 || lower.contains("prebid")
                 || lower.contains("adtag")
                 || lower.contains("ad_tag");
+    }
+
+    /** Player libraries and ad-sdk modules. Not a VAST document and not the film file. */
+    private static boolean isScriptResource(String lower) {
+        if (lower == null || lower.isEmpty()) return false;
+        int cut = lower.indexOf('?');
+        String path = cut >= 0 ? lower.substring(0, cut) : lower;
+        int hash = path.indexOf('#');
+        if (hash >= 0) path = path.substring(0, hash);
+        if (path.endsWith(".js") || path.endsWith(".mjs") || path.endsWith(".css")) return true;
+        return path.contains("/mp_dist/") || path.contains("/go/bmap") || path.contains("/go/bn");
     }
 
     private static boolean isLikelyMedia(String rawUrl) {

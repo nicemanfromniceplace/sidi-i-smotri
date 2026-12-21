@@ -32,6 +32,8 @@ final class PlayerHost {
 
     boolean isFullscreen() { return customView != null; }
 
+    View fullscreenView() { return customView; }
+
     void show(View view, WebChromeClient.CustomViewCallback customViewCallback) {
         if (view == null) {
             if (customViewCallback != null) customViewCallback.onCustomViewHidden();
@@ -68,15 +70,22 @@ final class PlayerHost {
 
         forceArrowCursor(container);
         forceArrowCursor(view);
+        focusFullscreenView(view);
         // Chromium иногда создаёт внутренний render-view после onShowCustomView.
         // Повторяем установку курсора после первого layout, не перехватывая hover/click.
         container.post(() -> {
             if (container != null) forceArrowCursor(container);
-            if (customView != null) forceArrowCursor(customView);
+            if (customView != null) {
+                forceArrowCursor(customView);
+                focusFullscreenView(customView);
+            }
         });
         container.postDelayed(() -> {
             if (container != null) forceArrowCursor(container);
-            if (customView != null) forceArrowCursor(customView);
+            if (customView != null) {
+                forceArrowCursor(customView);
+                focusFullscreenView(customView);
+            }
         }, 250L);
         container.postDelayed(() -> {
             if (container != null) forceArrowCursor(container);
@@ -121,6 +130,13 @@ final class PlayerHost {
             catch (Throwable error) { Log.w("SidiPlayer", "fullscreen callback failed", error); }
         }
         Log.i("SidiPlayer", "native fullscreen hidden");
+    }
+
+    private void focusFullscreenView(View view) {
+        if (view == null) return;
+        view.setFocusable(true);
+        view.setFocusableInTouchMode(true);
+        view.requestFocus();
     }
 
     private void forceArrowCursor(View view) {
