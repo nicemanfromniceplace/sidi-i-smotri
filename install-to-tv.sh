@@ -4,8 +4,8 @@ echo "**************************************************"
 echo "**************************************************"
 echo "**************************************************"
 PROJECT_DIR="$(cd "$(dirname "$0")" && pwd)"
-VERSION="14.17"
-ADB="${ANDROID_HOME:-$HOME/.android-build/android-sdk}/platform-tools/adb"
+VERSION="14.18"
+ADB="${ANDROID_HOME:-$PROJECT_DIR/.android-sdk}/platform-tools/adb"
 APK="${PROJECT_DIR}/sidi-i-smotri-${VERSION}.apk"
 
 if [ $# -ne 1 ]; then

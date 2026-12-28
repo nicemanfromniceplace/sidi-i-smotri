@@ -34,15 +34,23 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 final class UpdateManager {
-    private static final String UPDATE_URL =
-            "https://raw.githubusercontent.com/freemoviesforfreepeople/sidi-i-smotri-updates/main/update.json";
+    private static final String[] UPDATE_URLS = {
+            "https://raw.githubusercontent.com/nicemanfromniceplace/sidi-i-smotri/main/update.json",
+            "https://raw.githubusercontent.com/freemoviesforfreepeople/sidi-i-smotri-updates/main/update.json",
+    };
     private static final String PREFS = "sidi_online_update";
     private static final String KEY_LAST_CHECK = "last_check";
     private static final String KEY_PENDING_APK = "pending_apk";
@@ -50,6 +58,11 @@ final class UpdateManager {
     private static final String KEY_PENDING_INSTALL_AT = "pending_install_at"; // legacy cleanup
     private static final String KEY_WAITING_INSTALL_PERMISSION = "waiting_install_permission";
     private static final String KEY_AVAILABLE_JSON = "available_update_json";
+    static final String KEY_EXTRA_UPDATE_FEEDS = "extra_update_feeds";
+    private static final Pattern GITHUB_REPO =
+            Pattern.compile("https?://github\\.com/([^/]+)/([^/]+?)(?:\\.git)?/?(?:.*)", Pattern.CASE_INSENSITIVE);
+    private static final Pattern GITHUB_RAW =
+            Pattern.compile("https?://raw\\.githubusercontent\\.com/([^/]+)/([^/]+)/", Pattern.CASE_INSENSITIVE);
     private static final long AUTO_CHECK_INTERVAL = 6L * 60L * 60L * 1000L;
     private static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor();
     private static volatile boolean busy;
@@ -84,7 +97,7 @@ final class UpdateManager {
         if (manual) toast(activity, "Проверяю обновления");
         EXECUTOR.execute(() -> {
             try {
-                UpdateInfo info = readUpdateInfo();
+                UpdateInfo info = readUpdateInfo(activity);
                 long installed = installedVersionCode(activity);
                 boolean available = info.versionCode > installed;
                 SharedPreferences.Editor editor = prefs.edit()
@@ -212,10 +225,126 @@ final class UpdateManager {
                 .apply();
     }
 
-    private static UpdateInfo readUpdateInfo() throws Exception {
+    static List<String> extraUpdateUrls(Context context) {
+        if (context == null) return Collections.emptyList();
+        Set<String> stored = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getStringSet(KEY_EXTRA_UPDATE_FEEDS, null);
+        if (stored == null || stored.isEmpty()) return Collections.emptyList();
+        return new ArrayList<>(stored);
+    }
+
+    static boolean addExtraUpdateUrl(Context context, String raw) {
+        String normalized = normalizeUpdateFeedUrl(raw);
+        SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        Set<String> current = new HashSet<>(prefs.getStringSet(KEY_EXTRA_UPDATE_FEEDS,
+                Collections.emptySet()));
+        if (!current.add(normalized)) return false;
+        prefs.edit().putStringSet(KEY_EXTRA_UPDATE_FEEDS, current).apply();
+        return true;
+    }
+
+    static void removeExtraUpdateUrl(Context context, String feedUrl) {
+        if (context == null || feedUrl == null || feedUrl.isEmpty()) return;
+        SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        Set<String> current = new HashSet<>(prefs.getStringSet(KEY_EXTRA_UPDATE_FEEDS,
+                Collections.emptySet()));
+        if (!current.remove(feedUrl)) return;
+        prefs.edit().putStringSet(KEY_EXTRA_UPDATE_FEEDS, current).apply();
+    }
+
+    static void replaceExtraUpdateUrls(Context context, List<String> rawFeeds) {
+        LinkedHashSet<String> normalized = new LinkedHashSet<>();
+        if (rawFeeds != null) {
+            for (String raw : rawFeeds) {
+                if (raw == null) continue;
+                String trimmed = raw.trim();
+                if (trimmed.isEmpty()) continue;
+                try {
+                    normalized.add(normalizeUpdateFeedUrl(trimmed));
+                } catch (IllegalArgumentException ignored) {
+                }
+            }
+        }
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putStringSet(KEY_EXTRA_UPDATE_FEEDS, normalized)
+                .apply();
+    }
+
+    static String updateFeedLabel(String feedUrl) {
+        if (feedUrl == null || feedUrl.isEmpty()) return "";
+        Matcher raw = GITHUB_RAW.matcher(feedUrl);
+        if (raw.find()) {
+            return raw.group(1) + "/" + raw.group(2);
+        }
+        Matcher github = GITHUB_REPO.matcher(feedUrl);
+        if (github.matches()) {
+            return github.group(1) + "/" + github.group(2);
+        }
+        String label = feedUrl;
+        if (label.startsWith("https://")) label = label.substring(8);
+        else if (label.startsWith("http://")) label = label.substring(7);
+        int slash = label.indexOf('/');
+        if (slash >= 0) label = label.substring(0, slash) + "/…";
+        return label;
+    }
+
+    static String normalizeUpdateFeedUrl(String raw) {
+        if (raw == null) throw new IllegalArgumentException("Пустой адрес");
+        String value = raw.trim();
+        if (value.isEmpty()) throw new IllegalArgumentException("Пустой адрес");
+        if (!value.contains("://")) {
+            if (value.matches("[\\w.-]+/[\\w.-]+")) {
+                value = "https://github.com/" + value;
+            } else {
+                value = "https://" + value;
+            }
+        }
+        Matcher githubRepo = GITHUB_REPO.matcher(value);
+        if (githubRepo.matches() && value.indexOf("raw.githubusercontent.com") < 0) {
+            value = "https://raw.githubusercontent.com/"
+                    + githubRepo.group(1) + "/"
+                    + githubRepo.group(2) + "/main/update.json";
+        } else if (!value.toLowerCase(Locale.US).contains("update.json")) {
+            if (value.endsWith("/")) value = value.substring(0, value.length() - 1);
+            value = value + "/update.json";
+        }
+        if (!value.startsWith("https://") && !value.startsWith("http://")) {
+            throw new IllegalArgumentException("Нужен адрес http(s)");
+        }
+        if (value.indexOf("update.json") < 0) {
+            throw new IllegalArgumentException("Нужен путь к update.json");
+        }
+        return value;
+    }
+
+    private static UpdateInfo readUpdateInfo(Context context) throws Exception {
+        LinkedHashSet<String> feeds = new LinkedHashSet<>();
+        Collections.addAll(feeds, UPDATE_URLS);
+        for (String extra : extraUpdateUrls(context)) feeds.add(extra);
+        UpdateInfo best = null;
+        Exception lastError = null;
+        for (String baseUrl : feeds) {
+            try {
+                UpdateInfo info = readUpdateInfoFromUrl(baseUrl);
+                if (best == null || info.versionCode > best.versionCode) {
+                    best = info;
+                }
+            } catch (Exception error) {
+                lastError = error;
+            }
+        }
+        if (best == null) {
+            if (lastError != null) throw lastError;
+            throw new IllegalStateException("Нет данных об обновлении");
+        }
+        return best;
+    }
+
+    private static UpdateInfo readUpdateInfoFromUrl(String baseUrl) throws Exception {
         HttpURLConnection connection = null;
         try {
-            URL url = new URL(UPDATE_URL + "?t=" + System.currentTimeMillis());
+            URL url = new URL(baseUrl + "?t=" + System.currentTimeMillis());
             connection = (HttpURLConnection) url.openConnection();
             connection.setConnectTimeout(12000);
             connection.setReadTimeout(12000);

@@ -316,6 +316,8 @@ public class MainActivity extends Activity {
     private String addressDraftFrom = "";
     private String addressDraftTo = "";
     private String addressRuleError = "";
+    private String updateFeedDraft = "";
+    private String updateFeedError = "";
     private String sleepTimerError = "";
     private TextView settingsTimerStatus;
     private TextView settingsTimerCardSub;
@@ -5382,6 +5384,8 @@ public class MainActivity extends Activity {
         addressDraftFrom = "";
         addressDraftTo = "";
         addressRuleError = "";
+        updateFeedDraft = "";
+        updateFeedError = "";
         sleepTimerDraft = "";
         sleepTimerError = "";
         if (appRoot != null && recentsOverlay == null) {
@@ -5789,6 +5793,8 @@ public class MainActivity extends Activity {
                 addSettingsCard(second, settingsActionCard("action:backup-receive", 3, R.drawable.ic_v2_cpu,
                         "Импорт резервной копии", "Получить копию с другого устройства",
                         closeSettingsThen(this::showReceiveDataDialog)), half);
+                // UPDATE_SOURCES_CARD: встроенные репозитории + свои URL update.json.
+                addSettingsCard(settingsRow(), updateSourcesCard(), u(1272));
                 break;
             }
             default: {
@@ -6821,6 +6827,168 @@ public class MainActivity extends Activity {
         };
         add.setOnClickListener(v -> submit.run());
         to.setOnEditorActionListener((v, actionId, event) -> {
+            if (actionId != EditorInfo.IME_ACTION_DONE) return false;
+            submit.run();
+            return true;
+        });
+    }
+
+    private View updateSourcesCard() {
+        LinearLayout card = settingsCardBase();
+        settingsHeading(card, "Источники обновлений", phonePlayerSurface() ? null : "update.json");
+        TextView note = settingsWrapText(
+                "При проверке опрашиваются все источники; ставится версия с самым большим номером.",
+                21, 400, SH_MUTE);
+        LinearLayout.LayoutParams noteLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        noteLp.topMargin = u(8);
+        card.addView(note, noteLp);
+
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        list.setClipChildren(false);
+        list.addView(updateFeedRow(null, "nicemanfromniceplace/sidi-i-smotri",
+                "встроенный источник"), addressRuleRowLp(false));
+        list.addView(updateFeedRow(null, "freemoviesforfreepeople/sidi-i-smotri-updates",
+                "встроенный источник"), addressRuleRowLp(true));
+        for (String feed : UpdateManager.extraUpdateUrls(this)) {
+            list.addView(updateFeedRow(feed, UpdateManager.updateFeedLabel(feed),
+                    "свой источник"), addressRuleRowLp(true));
+        }
+        LinearLayout.LayoutParams listLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        listLp.topMargin = u(16);
+        card.addView(list, listLp);
+        fillUpdateFeedForm(card);
+        return card;
+    }
+
+    private View updateFeedRow(String feedUrl, String title, String kind) {
+        boolean removable = feedUrl != null && !feedUrl.isEmpty();
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setClipChildren(false);
+
+        LinearLayout pill = new LinearLayout(this);
+        pill.setOrientation(LinearLayout.HORIZONTAL);
+        pill.setGravity(Gravity.CENTER_VERTICAL);
+        pill.setPadding(u(18), u(12), u(18), u(12));
+        pill.setClipChildren(false);
+        if (removable) pill.setTag("update-feed:" + feedUrl.hashCode());
+        shFocusable(pill);
+        pill.setContentDescription(title + ", " + kind);
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        TextView titleView = settingsWrapText(title, phonePlayerSurface() ? 18 : 22, 700, SH_INK);
+        titleView.setMaxLines(2);
+        TextView sub = settingsWrapText(kind, phonePlayerSurface() ? 14 : 18, 400, SH_MUTE);
+        sub.setMaxLines(1);
+        texts.addView(titleView, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        subLp.topMargin = u(3);
+        texts.addView(sub, subLp);
+        pill.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        Runnable restyle = () -> pill.setBackground(pill.isFocused()
+                ? new ShellUi.Surface().radius(-1f).fill(SH_GLASS_HI).stroke(ShellUi.alpha(SH_INK, 0.55f), u(3))
+                : new ShellUi.Surface().radius(-1f).fill(ShellUi.alpha(SH_INK, shellDay ? 0.04f : 0.06f))
+                        .stroke(SH_EDGE, hair()));
+        restyle.run();
+        shOnFocus(pill, restyle, 1f);
+
+        row.addView(pill, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        if (removable) {
+            final String storedFeed = feedUrl;
+            FrameLayout remove = settingsIconPill("update-feed-del:" + storedFeed.hashCode(), R.drawable.ic_v2_x,
+                    "Удалить источник " + title);
+            remove.setOnClickListener(v -> {
+                UpdateManager.removeExtraUpdateUrl(this, storedFeed);
+                refreshSettingsGrid("update-feed:new");
+            });
+            LinearLayout.LayoutParams removeLp = new LinearLayout.LayoutParams(u(56), u(56));
+            removeLp.leftMargin = u(10);
+            row.addView(remove, removeLp);
+        }
+        return row;
+    }
+
+    private void fillUpdateFeedForm(LinearLayout card) {
+        View divider = new View(this);
+        divider.setBackgroundColor(SH_EDGE);
+        LinearLayout.LayoutParams dividerLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, u(1)));
+        dividerLp.topMargin = u(20);
+        card.addView(divider, dividerLp);
+        TextView formTitle = shText("Свой репозиторий", phonePlayerSurface() ? 18 : 22, 700, SH_INK);
+        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        titleLp.topMargin = u(22);
+        card.addView(formTitle, titleLp);
+
+        boolean stack = phonePortraitUi();
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(stack ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+        form.setGravity(stack ? Gravity.START : Gravity.CENTER_VERTICAL);
+        form.setClipChildren(false);
+        EditText field = settingsField("update-feed:new", "github.com/владелец/репо или ссылка update.json",
+                updateFeedDraft, false, value -> updateFeedDraft = value);
+        field.setImeOptions(EditorInfo.IME_ACTION_DONE);
+        LinearLayout add = settingsPill("update-feed:add", "Добавить", false, true);
+        if (stack) {
+            form.addView(field, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, u(56)));
+            LinearLayout.LayoutParams addLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, u(56));
+            addLp.topMargin = u(10);
+            form.addView(add, addLp);
+        } else {
+            form.addView(field, new LinearLayout.LayoutParams(0, u(64), 1f));
+            LinearLayout.LayoutParams addLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, u(64));
+            addLp.leftMargin = u(18);
+            form.addView(add, addLp);
+        }
+        LinearLayout.LayoutParams formLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        formLp.topMargin = u(12);
+        card.addView(form, formLp);
+
+        boolean error = !updateFeedError.isEmpty();
+        TextView hint = settingsWrapText(error ? updateFeedError
+                        : "Можно вставить github.com/владелец/репо — будет взят main/update.json.",
+                21, error ? 600 : 400, error ? SH_HOT[0] : SH_MUTE);
+        LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        hintLp.topMargin = u(12);
+        card.addView(hint, hintLp);
+
+        Runnable submit = () -> {
+            hideKeyboardFor(card);
+            String raw = field.getText().toString().trim();
+            if (raw.isEmpty()) {
+                updateFeedError = "Введите адрес репозитория";
+                refreshSettingsGrid("update-feed:new");
+                return;
+            }
+            try {
+                if (!UpdateManager.addExtraUpdateUrl(this, raw)) {
+                    updateFeedError = "Такой источник уже добавлен";
+                    refreshSettingsGrid("update-feed:add");
+                    return;
+                }
+                updateFeedDraft = "";
+                updateFeedError = "";
+                refreshSettingsGrid("update-feed:add");
+            } catch (IllegalArgumentException badUrl) {
+                updateFeedError = badUrl.getMessage() != null ? badUrl.getMessage()
+                        : "Не удалось разобрать адрес";
+                refreshSettingsGrid("update-feed:new");
+            }
+        };
+        add.setOnClickListener(v -> submit.run());
+        field.setOnEditorActionListener((v, actionId, event) -> {
             if (actionId != EditorInfo.IME_ACTION_DONE) return false;
             submit.run();
             return true;
@@ -8209,6 +8377,11 @@ public class MainActivity extends Activity {
         } else {
             root.put("mode", "compact");
         }
+        JSONObject system = new JSONObject();
+        org.json.JSONArray feeds = new org.json.JSONArray();
+        for (String feed : UpdateManager.extraUpdateUrls(this)) feeds.put(feed);
+        system.put("extraUpdateFeeds", feeds);
+        root.put("system", system);
         return root;
     }
 
@@ -8247,6 +8420,18 @@ public class MainActivity extends Activity {
         if (adRules != null && adRemovalStore != null) {
             int n = adRemovalStore.importRules(adRules);
             Log.i("SidiSettings", "SETTINGS_IMPORT_AD_RULES count=" + n);
+        }
+        JSONObject system = root.optJSONObject("system");
+        if (system != null && system.has("extraUpdateFeeds")) {
+            JSONArray feeds = system.optJSONArray("extraUpdateFeeds");
+            List<String> imported = new ArrayList<>();
+            if (feeds != null) {
+                for (int i = 0; i < feeds.length(); i++) {
+                    String feed = feeds.optString(i, "").trim();
+                    if (!feed.isEmpty()) imported.add(feed);
+                }
+            }
+            UpdateManager.replaceExtraUpdateUrls(this, imported);
         }
         loadUiShellPrefs();
         applyThemePalette();

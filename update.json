@@ -1,7 +1,7 @@
 {
-  "versionCode": 124,
-  "versionName": "14.17",
-  "apkUrl": "https://github.com/freemoviesforfreepeople/sidi-i-smotri-updates/releases/download/v14.17/sidi-i-smotri-14.17.apk",
-  "sha256": "8c842387112e5ef7182eec0e076d64835009e2e8a0c1f77761dc7c228d06b9bd",
-  "notes": "14.17: общая сборка для ТВ и телефона. Шапка показывает последние серию и плеер, пульт Play/Pause, телефонный полноэкранный режим и отдельный мобильный интерфейс. В настройках подмены адреса видны все правила from → to."
+  "versionCode": 125,
+  "versionName": "14.18",
+  "apkUrl": "https://github.com/nicemanfromniceplace/sidi-i-smotri/releases/download/v14.18/sidi-i-smotri-14.18.apk",
+  "sha256": "0b4519c7fbe0561e869ec85652d9aac3a94dd2453889b0162d3f331020b4c468",
+  "notes": "14.18: проверка обновлений в новом и старом репозитории; в настройках можно добавить свои источники update.json."
 }

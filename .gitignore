@@ -1,4 +1,6 @@
 # Gradle / Android build
+.android-sdk/
+.build-tools/
 .gradle/
 build/
 **/build/

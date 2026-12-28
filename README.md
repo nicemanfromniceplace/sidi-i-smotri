@@ -20,10 +20,10 @@
 ./build.sh
 ```
 
-Готовый APK: `sidi-i-smotri-14.17.apk`.
+Готовый APK: `sidi-i-smotri-14.18.apk`.
 
 ## Исходники
 
-В корне — исходники **Сиди и смотри 14.17** (`versionCode` 124), как в [релизе v14.17](https://github.com/freemoviesforfreepeople/sidi-i-smotri-updates/releases/tag/v14.17).  
+В корне — исходники **Сиди и смотри 14.18** (`versionCode` 125), как в [релизе v14.18](https://github.com/nicemanfromniceplace/sidi-i-smotri/releases/tag/v14.18).  
 Эталонный APK публикуется в релизе; sha256 записан в `update.json`.  
-Запасной стабильный релиз: [v14.08](https://github.com/freemoviesforfreepeople/sidi-i-smotri-updates/releases/tag/v14.08).
+Приложение также опрашивает старый репозиторий обновлений и позволяет добавить свои URL в настройках.
