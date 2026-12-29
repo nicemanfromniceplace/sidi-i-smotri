@@ -3026,9 +3026,10 @@ public class MainActivity extends Activity {
         reload.setContentDescription("Обновить плеер");
         reload.setOnClickListener(v -> {
             if (tab.webView != null) {
-                // PLAYER_RESTORE_SNAPSHOT: Kinobox после reload сначала рисует [1];
-                // фиксируем слот до перезагрузки, чтобы observe() не переписал шапку.
+                // PLAYER_RESTORE_SNAPSHOT: только кнопка ↻ — Kinobox после reload сначала [1].
+                tab.playerRestoreArmed = true;
                 snapshotPlayerRestoreTarget(tab);
+                tab.playerRestoreNoMenuFails = 0;
                 tab.playerChoiceRestoredGeneration = -1;
                 tab.playerChoiceRestoreInFlightGeneration = -1;
                 tab.playerIsolated = false;
@@ -3214,7 +3215,6 @@ public class MainActivity extends Activity {
             @Override
             public void onPageStarted(WebView view, String url, Bitmap favicon) {
                 super.onPageStarted(view, url, favicon);
-                snapshotPlayerRestoreTarget(tab);
                 tab.playerIsolated = false;
                 tab.playerReady = false;
                 tab.playbackResourceSeen = false;
@@ -3231,6 +3231,14 @@ public class MainActivity extends Activity {
                     adBlocker.resetPlaybackAdState();
                 }
                 final int loadGeneration = tab.playerLoadGeneration;
+                if (tab.playerRestoreArmed) {
+                    handler.postDelayed(() -> {
+                        if (tab.webView != view || tab.playerLoadGeneration != loadGeneration) return;
+                        if (!playerRestorePending(tab)) return;
+                        finishPlayerRestoreAttempt(tab, loadGeneration, false);
+                        Log.i("SidiPlayerChoice", "PLAYER_RESTORE_GIVE_UP timeout gen=" + loadGeneration);
+                    }, 12000L);
+                }
                 resetPlayerControls(tab);
                 if (url != null && !isDirectPlayerPage(url)
                         && !url.startsWith("about:") && !url.startsWith("chrome-error:")) {
@@ -3653,11 +3661,6 @@ public class MainActivity extends Activity {
             if (nextHost.contains("alloha") || nextHost.contains("kodik")
                     || nextHost.contains("bazon") || nextHost.contains("collaps")
                     || nextHost.contains("videocdn") || nextHost.contains("video-cdn")) return true;
-            // Неизвестный домен разрешаем по эвристике только через HTTPS.
-            // Это сохраняет совместимость с новыми зеркалами, но не даёт
-            // рекламному popup увести WebView на произвольный cleartext-сайт.
-            String scheme = next.getScheme() == null ? "" : next.getScheme().toLowerCase(Locale.US);
-            if (!"https".equals(scheme)) return false;
 
             // SSPoisk/Kinobox регулярно меняет зеркало wrapper-домена. Если redirect
             // сохраняет тот же /film/<id>/ или /series/<id>/, это продолжение той же
@@ -3665,16 +3668,22 @@ public class MainActivity extends Activity {
             String currentId = extractNumericId(currentUrl);
             String nextId = extractNumericId(nextUrl);
             if (nextId.isEmpty()) nextId = watchQueryId(next);
+            String currentPath = current.getPath() == null ? "" : current.getPath();
+            String nextPath = next.getPath() == null ? "" : next.getPath();
             if (!currentId.isEmpty() && currentId.equals(nextId)) {
-                String currentPath = current.getPath() == null ? "" : current.getPath();
-                String nextPath = next.getPath() == null ? "" : next.getPath();
                 boolean currentMoviePath = currentPath.matches("/(film|series)/\\d+/?");
                 boolean nextMoviePath = nextPath.matches("/(film|series)/\\d+/?");
                 if (currentMoviePath && nextMoviePath) return true;
-                // 14.10: Flicksbar now 302s /film|series/<id>/ to /watch?id=<id>.
+                // 14.10: зеркало редиректит /film|series/<id>/ на /watch?id=<id>, часто по http.
                 boolean nextWatchPath = "/watch".equals(nextPath) || "/watch/".equals(nextPath);
                 if (nextWatchPath) return true;
             }
+
+            // Неизвестный домен разрешаем по эвристике только через HTTPS.
+            // Это сохраняет совместимость с новыми зеркалами, но не даёт
+            // рекламному popup увести WebView на произвольный cleartext-сайт.
+            String scheme = next.getScheme() == null ? "" : next.getScheme().toLowerCase(Locale.US);
+            if (!"https".equals(scheme)) return false;
 
             String lower = nextUrl == null ? "" : nextUrl.toLowerCase(Locale.US);
             return lower.contains("/player") || lower.contains("/embed")
@@ -4577,9 +4586,19 @@ public class MainActivity extends Activity {
 
     private boolean playerRestorePending(BrowserTab tab) {
         return tab != null
+                && tab.playerRestoreArmed
                 && tab.playerChoiceRestoredGeneration != tab.playerLoadGeneration
                 && (tab.restorePlayerIndex >= 0
                 || (tab.restorePlayerLabel != null && !tab.restorePlayerLabel.isEmpty()));
+    }
+
+    private void finishPlayerRestoreAttempt(BrowserTab tab, int generation, boolean refreshedToolbar) {
+        if (tab == null || tab.playerLoadGeneration != generation) return;
+        tab.playerChoiceRestoredGeneration = generation;
+        tab.playerRestoreArmed = false;
+        tab.playerRestoreNoMenuFails = 0;
+        tab.playerChoiceRestoreInFlightGeneration = -1;
+        if (refreshedToolbar) refreshPlayerToolbar(tab);
     }
 
     private boolean iframeMatchesRestoreSlot(String iframeSrc, int restoreIndex) {
@@ -4614,9 +4633,10 @@ public class MainActivity extends Activity {
         if (tab == null || web == null || tab.webView != web) return;
         MovieRecord record = store.get(tab.key);
         if (record == null) return;
-        final int wantedIndex = tab.restorePlayerIndex >= 0
+        final boolean armed = tab.playerRestoreArmed;
+        final int wantedIndex = armed && tab.restorePlayerIndex >= 0
                 ? tab.restorePlayerIndex : record.shownPlayerIndex();
-        final String wantedLabel = tab.restorePlayerLabel != null && !tab.restorePlayerLabel.isEmpty()
+        final String wantedLabel = armed && tab.restorePlayerLabel != null && !tab.restorePlayerLabel.isEmpty()
                 ? tab.restorePlayerLabel : record.shownPlayerLabel();
         if (wantedIndex < 0 && wantedLabel.isEmpty()) return;
         if (tab.playerChoiceRestoredGeneration == tab.playerLoadGeneration) return;
@@ -4657,11 +4677,17 @@ public class MainActivity extends Activity {
                             + " count=" + result.optInt("count", 0));
                     if ("clicked".equals(status) || "already".equals(status)
                             || "keep-current".equals(status)) {
-                        tab.playerChoiceRestoredGeneration = generation;
-                        refreshPlayerToolbar(tab);
+                        finishPlayerRestoreAttempt(tab, generation, true);
                     } else if ("no-menu".equals(status) || "not-found".equals(status)) {
                         if (tab.playerChoiceRestoreInFlightGeneration == generation) {
                             tab.playerChoiceRestoreInFlightGeneration = -1;
+                        }
+                        if (tab.playerRestoreArmed) {
+                            tab.playerRestoreNoMenuFails++;
+                            if (tab.playerRestoreNoMenuFails >= 4) {
+                                finishPlayerRestoreAttempt(tab, generation, false);
+                                Log.i("SidiPlayerChoice", "PLAYER_RESTORE_GIVE_UP no-menu gen=" + generation);
+                            }
                         }
                     }
                 } catch (Throwable ignored) {
@@ -8022,11 +8048,6 @@ public class MainActivity extends Activity {
             final int episodeIn = (int) parsePlayhead(episodeRaw);
             runOnUiThread(() -> {
                 if (ownerTab.webView != ownerWeb) return;
-                if (playerRestorePending(ownerTab)) {
-                    Log.i("SidiPlayhead", "choice ignored during player restore key=" + ownerTab.key
-                            + " source=" + (live ? "live" : "src"));
-                    return;
-                }
                 MovieRecord record = store.get(ownerTab.key);
                 if (record == null) return;
                 int season = seasonIn;
@@ -10551,6 +10572,8 @@ public class MainActivity extends Activity {
         int playerChoiceRestoreInFlightGeneration = -1;
         int restorePlayerIndex = -1;
         String restorePlayerLabel = "";
+        boolean playerRestoreArmed;
+        int playerRestoreNoMenuFails;
         long lastManualPlayerChoiceAt;
         int pendingAutoSeason;
         int pendingAutoEpisode;

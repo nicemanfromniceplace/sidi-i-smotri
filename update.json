@@ -1,7 +1,7 @@
 {
-  "versionCode": 126,
-  "versionName": "14.19",
-  "apkUrl": "https://github.com/nicemanfromniceplace/sidi-i-smotri/releases/download/v14.19/sidi-i-smotri-14.19.apk",
-  "sha256": "0e66e6b41d7209be94b0d196ffcd9d426d9b888818bde5a27d38d17a4d3e52fb",
-  "notes": "14.19: после «Обновить плеер» сохраняются выбранный слот [1]–[4] и строка в шапке; не сбрасывается на первый плеер."
+  "versionCode": 127,
+  "versionName": "14.20",
+  "apkUrl": "https://github.com/nicemanfromniceplace/sidi-i-smotri/releases/download/v14.20/sidi-i-smotri-14.20.apk",
+  "sha256": "60d8af6e1127b2a842e25cf0356d03ab953e8211dd6ee08d9cca069031677679",
+  "notes": "14.20: снова грузятся плееры — не блокируем зеркальный /watch?id= и не ломаем открытие защитой слота после reload."
 }
