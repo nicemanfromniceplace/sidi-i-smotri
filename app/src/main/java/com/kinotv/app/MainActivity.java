@@ -3026,6 +3026,11 @@ public class MainActivity extends Activity {
         reload.setContentDescription("Обновить плеер");
         reload.setOnClickListener(v -> {
             if (tab.webView != null) {
+                // PLAYER_RESTORE_SNAPSHOT: Kinobox после reload сначала рисует [1];
+                // фиксируем слот до перезагрузки, чтобы observe() не переписал шапку.
+                snapshotPlayerRestoreTarget(tab);
+                tab.playerChoiceRestoredGeneration = -1;
+                tab.playerChoiceRestoreInFlightGeneration = -1;
                 tab.playerIsolated = false;
                 tab.playerReady = false;
                 tab.playbackResourceSeen = false;
@@ -3209,6 +3214,7 @@ public class MainActivity extends Activity {
             @Override
             public void onPageStarted(WebView view, String url, Bitmap favicon) {
                 super.onPageStarted(view, url, favicon);
+                snapshotPlayerRestoreTarget(tab);
                 tab.playerIsolated = false;
                 tab.playerReady = false;
                 tab.playbackResourceSeen = false;
@@ -3429,12 +3435,17 @@ public class MainActivity extends Activity {
                         String provider = message.substring(markerAt + marker.length()).trim();
                         Log.i("SidiPlayerChoice", "PLAYER_PROVIDER_SWITCH provider=" + provider);
                         if (!provider.isEmpty()) {
-                            MovieRecord record = store.get(tab.key);
-                            if (record != null && applyAutoPlayer(record, record.autoPlayerIndex, provider, "")) {
-                                store.update(record);
-                                refreshPlayerToolbar(tab);
-                                Log.i("SidiPlayerChoice", "PLAYER_PROVIDER_SAVED key=" + tab.key
-                                        + " index=" + record.autoPlayerIndex + " provider=" + provider);
+                            if (playerRestorePending(tab)) {
+                                Log.i("SidiPlayerChoice", "PLAYER_PROVIDER_SWITCH_IGNORED key=" + tab.key
+                                        + " provider=" + provider);
+                            } else {
+                                MovieRecord record = store.get(tab.key);
+                                if (record != null && applyAutoPlayer(record, record.autoPlayerIndex, provider, "")) {
+                                    store.update(record);
+                                    refreshPlayerToolbar(tab);
+                                    Log.i("SidiPlayerChoice", "PLAYER_PROVIDER_SAVED key=" + tab.key
+                                            + " index=" + record.autoPlayerIndex + " provider=" + provider);
+                                }
                             }
                         }
                     }
@@ -4556,12 +4567,57 @@ public class MainActivity extends Activity {
     }
 
 
+    private void snapshotPlayerRestoreTarget(BrowserTab tab) {
+        if (tab == null || store == null) return;
+        MovieRecord record = store.get(tab.key);
+        if (record == null) return;
+        tab.restorePlayerIndex = record.shownPlayerIndex();
+        tab.restorePlayerLabel = record.shownPlayerLabel();
+    }
+
+    private boolean playerRestorePending(BrowserTab tab) {
+        return tab != null
+                && tab.playerChoiceRestoredGeneration != tab.playerLoadGeneration
+                && (tab.restorePlayerIndex >= 0
+                || (tab.restorePlayerLabel != null && !tab.restorePlayerLabel.isEmpty()));
+    }
+
+    private boolean iframeMatchesRestoreSlot(String iframeSrc, int restoreIndex) {
+        if (restoreIndex < 0 || restoreIndex > 3 || iframeSrc == null || iframeSrc.isEmpty()) {
+            return false;
+        }
+        String host = iframeSrc.toLowerCase(Locale.US);
+        switch (restoreIndex) {
+            case 0:
+                return host.contains("stravers") || host.contains("alloha");
+            case 1:
+                return host.contains("shortener2") || host.contains("veo");
+            case 2:
+                return host.contains("obrut") || host.contains("turbo");
+            case 3:
+                return host.contains("nextembed") || host.contains("collaps");
+            default:
+                return false;
+        }
+    }
+
+    private boolean shouldAcceptKinoboxPlayerObserve(BrowserTab tab, int index, String iframeSrc) {
+        if (!playerRestorePending(tab)) return true;
+        int wanted = tab.restorePlayerIndex;
+        if (wanted < 0) return true;
+        if (index == wanted) return true;
+        if (iframeMatchesRestoreSlot(iframeSrc, wanted)) return true;
+        return false;
+    }
+
     private void restoreSavedPlayerChoice(BrowserTab tab, WebView web) {
         if (tab == null || web == null || tab.webView != web) return;
         MovieRecord record = store.get(tab.key);
         if (record == null) return;
-        final int wantedIndex = record.shownPlayerIndex();
-        final String wantedLabel = record.shownPlayerLabel();
+        final int wantedIndex = tab.restorePlayerIndex >= 0
+                ? tab.restorePlayerIndex : record.shownPlayerIndex();
+        final String wantedLabel = tab.restorePlayerLabel != null && !tab.restorePlayerLabel.isEmpty()
+                ? tab.restorePlayerLabel : record.shownPlayerLabel();
         if (wantedIndex < 0 && wantedLabel.isEmpty()) return;
         if (tab.playerChoiceRestoredGeneration == tab.playerLoadGeneration) return;
         if (tab.playerChoiceRestoreInFlightGeneration == tab.playerLoadGeneration) return;
@@ -4602,6 +4658,7 @@ public class MainActivity extends Activity {
                     if ("clicked".equals(status) || "already".equals(status)
                             || "keep-current".equals(status)) {
                         tab.playerChoiceRestoredGeneration = generation;
+                        refreshPlayerToolbar(tab);
                     } else if ("no-menu".equals(status) || "not-found".equals(status)) {
                         if (tab.playerChoiceRestoreInFlightGeneration == generation) {
                             tab.playerChoiceRestoreInFlightGeneration = -1;
@@ -7803,6 +7860,11 @@ public class MainActivity extends Activity {
         public void observe(int index, String label, String iframeSrc) {
             runOnUiThread(() -> {
                 if (ownerTab.webView != ownerWeb) return;
+                if (!shouldAcceptKinoboxPlayerObserve(ownerTab, index, iframeSrc)) {
+                    Log.i("SidiPlayerChoice", "PLAYER_CHOICE_OBSERVE_IGNORED key=" + ownerTab.key
+                            + " index=" + index + " restoreIndex=" + ownerTab.restorePlayerIndex);
+                    return;
+                }
                 MovieRecord record = store.get(ownerTab.key);
                 if (record == null) return;
                 if (applyAutoPlayer(record, index, label, iframeSrc)) {
@@ -7960,6 +8022,11 @@ public class MainActivity extends Activity {
             final int episodeIn = (int) parsePlayhead(episodeRaw);
             runOnUiThread(() -> {
                 if (ownerTab.webView != ownerWeb) return;
+                if (playerRestorePending(ownerTab)) {
+                    Log.i("SidiPlayhead", "choice ignored during player restore key=" + ownerTab.key
+                            + " source=" + (live ? "live" : "src"));
+                    return;
+                }
                 MovieRecord record = store.get(ownerTab.key);
                 if (record == null) return;
                 int season = seasonIn;
@@ -10482,6 +10549,8 @@ public class MainActivity extends Activity {
         int playerLoadGeneration;
         int playerChoiceRestoredGeneration = -1;
         int playerChoiceRestoreInFlightGeneration = -1;
+        int restorePlayerIndex = -1;
+        String restorePlayerLabel = "";
         long lastManualPlayerChoiceAt;
         int pendingAutoSeason;
         int pendingAutoEpisode;

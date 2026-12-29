@@ -1,7 +1,7 @@
 {
-  "versionCode": 125,
-  "versionName": "14.18",
-  "apkUrl": "https://github.com/nicemanfromniceplace/sidi-i-smotri/releases/download/v14.18/sidi-i-smotri-14.18.apk",
-  "sha256": "0b4519c7fbe0561e869ec85652d9aac3a94dd2453889b0162d3f331020b4c468",
-  "notes": "14.18: проверка обновлений в новом и старом репозитории; в настройках можно добавить свои источники update.json."
+  "versionCode": 126,
+  "versionName": "14.19",
+  "apkUrl": "https://github.com/nicemanfromniceplace/sidi-i-smotri/releases/download/v14.19/sidi-i-smotri-14.19.apk",
+  "sha256": "0e66e6b41d7209be94b0d196ffcd9d426d9b888818bde5a27d38d17a4d3e52fb",
+  "notes": "14.19: после «Обновить плеер» сохраняются выбранный слот [1]–[4] и строка в шапке; не сбрасывается на первый плеер."
 }

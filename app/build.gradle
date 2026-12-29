@@ -10,8 +10,8 @@ android {
         applicationId 'com.kinotv.app'
         minSdk 23
         targetSdk 35
-        versionCode 125
-        versionName '14.18'
+        versionCode 126
+        versionName '14.19'
     }
 
     buildTypes {
